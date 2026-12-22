@@ -41,7 +41,7 @@
 
 #define TREEVIEW_EDGE_SIZE 20
 
-#define PROGRESS_DELETE_THRESHOLD 25
+#define PROGRESS_THRESHOLD 25
 
 #define DIR_ICON "elektroid-folder-symbolic"
 
@@ -98,7 +98,6 @@ static const GtkTargetEntry TARGET_ENTRIES_UP_BUTTON_DST[] = {
   {TEXT_URI_LIST_ELEKTROID, GTK_TARGET_SAME_APP, TARGET_STRING}
 };
 
-extern guint batch_id;
 extern GtkWindow *main_window;
 
 struct browser local_browser;
@@ -609,31 +608,7 @@ gboolean
 browser_no_progress_needed (struct browser *browser)
 {
   return (BROWSER_IS_SYSTEM (browser) &&
-	  browser_get_selected_items_count (browser) <=
-	  PROGRESS_DELETE_THRESHOLD);
-}
-
-static void
-browser_delete_items_efectively (struct browser *browser)
-{
-  struct browser_delete_items_data *delete_data;
-
-  delete_data = g_malloc (sizeof (struct browser_delete_items_data));
-  delete_data->browser = browser;
-
-  if (browser_no_progress_needed (browser))
-    {
-      delete_data->has_progress_window = FALSE;
-      elektroid_delete_items_runner (delete_data);
-      browser_load_dir_if_needed (browser);
-    }
-  else
-    {
-      delete_data->has_progress_window = TRUE;
-      progress_window_open (elektroid_delete_items_runner, NULL, NULL,
-			    delete_data, PROGRESS_TYPE_PULSE,
-			    _("Deleting Files"), _("Deleting..."), TRUE);
-    }
+	  browser_get_selected_items_count (browser) <= PROGRESS_THRESHOLD);
 }
 
 static void
@@ -646,7 +621,7 @@ browser_delete_items_response (GtkDialog *dialog, gint response_id,
 
   if (response_id == GTK_RESPONSE_ACCEPT)
     {
-      browser_delete_items_efectively (browser);
+      elektroid_delete_items (browser);
     }
 }
 
@@ -675,7 +650,7 @@ browser_delete_items (GtkWidget *object, gpointer user_data)
     }
   else
     {
-      browser_delete_items_efectively (browser);
+      elektroid_delete_items (browser);
     }
 }
 
@@ -2007,6 +1982,11 @@ browser_key_press (GtkWidget *widget, GdkEventKey *event, gpointer data)
     }
   else if (event->state & GDK_CONTROL_MASK && event->keyval == GDK_KEY_Right)
     {
+      if (!remote_browser.fs_ops)
+	{
+	  return FALSE;
+	}
+
       if (remote_browser.fs_ops->options & FS_OPTION_SLOT_STORAGE)
 	{
 	  //Slot mode needs a slot destination.
@@ -2024,8 +2004,7 @@ browser_key_press (GtkWidget *widget, GdkEventKey *event, gpointer data)
     }
   else if (event->state & GDK_CONTROL_MASK && event->keyval == GDK_KEY_Left)
     {
-
-      if (!remote_browser.fs_ops->download)
+      if (!remote_browser.fs_ops || !remote_browser.fs_ops->download)
 	{
 	  return FALSE;
 	}
@@ -2121,11 +2100,10 @@ browser_drag_data_received_data (GtkWidget *widget, GdkDragContext *context,
 {
   gchar *data;
   GdkAtom type;
-  const gchar *title, *text;
+  gchar **uris, *type_name;
+  gboolean has_progress_window;
   struct browser *browser = user_data;
   struct browser *other = OTHER_BROWSER (browser);
-  gchar *filename, *src_dir, *dst_dir = NULL;
-  struct browser_drag_data_received_data *drag_data;
 
   if (!gtk_selection_data_get_length (selection_data))
     {
@@ -2143,80 +2121,30 @@ browser_drag_data_received_data (GtkWidget *widget, GdkDragContext *context,
       return;
     }
 
-  drag_data = g_malloc (sizeof (struct browser_drag_data_received_data));
-  drag_data->has_progress_window = !browser_no_progress_needed (other);
-  drag_data->widget = widget;
+  if (!browser->fs_ops)
+    {
+      gtk_drag_finish (context, FALSE, FALSE, time);
+      return;
+    }
 
   type = gtk_selection_data_get_data_type (selection_data);
-  drag_data->type_name = gdk_atom_name (type);
+  type_name = gdk_atom_name (type);
 
   data = (gchar *) gtk_selection_data_get_data (selection_data);
-  debug_print (1, "DND received data (%s):\n%s", drag_data->type_name, data);
+  debug_print (1, "DND received data (%s):\n%s", type_name, data);
 
-  drag_data->uris = g_uri_list_extract_uris (data);
+  uris = g_uri_list_extract_uris (data);
+  //The amount of URIs is needed too as they might come from another application.
+  has_progress_window = !browser_no_progress_needed (other) ||
+    g_strv_length (uris) > PROGRESS_THRESHOLD;
 
   gtk_drag_finish (context, TRUE, TRUE, time);
 
-  enum path_type path_type = PATH_TYPE_FROM_DND_TYPE (drag_data->type_name);
-  filename = path_filename_from_uri (path_type, drag_data->uris[0]);
-  src_dir = g_path_get_dirname (filename);
+  elektroid_browser_drag_data_received (browser, type_name, uris,
+					has_progress_window);
 
-  //Checking if it's a local move.
-  if (browser == &local_browser &&
-      !strcmp (drag_data->type_name, TEXT_URI_LIST_STD))
-    {
-      dst_dir = local_browser.dir;	//Move
-    }
-
-  //Checking if it's a remote move.
-  if (browser == &remote_browser &&
-      !strcmp (drag_data->type_name, TEXT_URI_LIST_ELEKTROID))
-    {
-      dst_dir = remote_browser.dir;	//Move
-    }
-
-  if (dst_dir)
-    {
-      // If we are moving a file (source and destination is the same browser) and the
-      // basedir of the first URI (every URI will share the same basename), equals
-      // the browser directory, there's nothing to do.
-      if (!strcmp (src_dir, dst_dir))
-	{
-	  debug_print (1, MSG_WARN_SAME_SRC_DST);
-	  goto end;
-	}
-
-      title = _("Moving Files");
-      text = _("Moving...");
-
-      if (!strcmp (drag_data->type_name, TEXT_URI_LIST_STD) ||
-	  (!strcmp (drag_data->type_name, TEXT_URI_LIST_ELEKTROID) &&
-	   remote_browser.backend->type == BE_TYPE_SYSTEM))
-	{
-	  //Moving inside the local browser takes no time.
-	  drag_data->has_progress_window = FALSE;
-	}
-    }
-  else
-    {
-      title = _("Preparing Tasks");
-      text = _("Waiting...");
-    }
-
-  if (drag_data->has_progress_window)
-    {
-      progress_window_open (elektroid_browser_drag_data_received_runner,
-			    NULL, NULL, drag_data, PROGRESS_TYPE_PULSE, title,
-			    text, TRUE);
-    }
-  else
-    {
-      elektroid_browser_drag_data_received_runner (drag_data);
-    }
-
-end:
-  g_free (filename);
-  g_free (src_dir);
+  g_free (type_name);
+  g_strfreev (uris);
 }
 
 static gboolean

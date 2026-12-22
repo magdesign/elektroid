@@ -453,6 +453,7 @@ backend_destroy (struct backend *backend)
   backend->destroy_data = NULL;
   backend->type = BE_TYPE_NONE;
   g_slist_free (backend->fs_ops);
+  backend->fs_ops = NULL;
 }
 
 gboolean

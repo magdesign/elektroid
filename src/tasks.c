@@ -63,7 +63,11 @@ tasks_get_human_type (enum task_type type)
 static void
 tasks_stop_current (GtkWidget *object, gpointer data)
 {
-  controllable_set_active (&tasks.transfer.control.controllable, FALSE);
+  g_mutex_lock (&tasks.transfer.control.controllable.mutex);
+  tasks.transfer.control.controllable.active = FALSE;
+  //The task might be waiting for the user to answer the overwrite dialog.
+  g_cond_signal (&tasks.transfer.control.cond);
+  g_mutex_unlock (&tasks.transfer.control.controllable.mutex);
 }
 
 void
@@ -119,6 +123,13 @@ tasks_complete_current (gpointer data)
   GtkTreeIter iter;
   const gchar *status = tasks_get_human_status (tasks.transfer.status);
 
+  //The thread schedules this call as its last action so this does not block.
+  if (tasks.thread)
+    {
+      g_thread_join (tasks.thread);
+      tasks.thread = NULL;
+    }
+
   if (tasks_get_current (&iter))
     {
       gtk_list_store_set (tasks.list_store, &iter,
@@ -126,8 +137,6 @@ tasks_complete_current (gpointer data)
 			  tasks.transfer.status,
 			  TASK_LIST_STORE_STATUS_HUMAN_FIELD, status, -1);
       tasks_stop_current (NULL, NULL);
-      g_free (tasks.transfer.src);
-      g_free (tasks.transfer.dst);
 
       gtk_widget_set_sensitive (tasks.cancel_task_button, FALSE);
     }
@@ -136,7 +145,20 @@ tasks_complete_current (gpointer data)
       debug_print (1, "No task running. Skipping...");
     }
 
+  g_free (tasks.transfer.src);
+  g_free (tasks.transfer.dst);
+  tasks.transfer.src = NULL;	//From now on, another task can be run.
+  tasks.transfer.dst = NULL;
+
   return FALSE;
+}
+
+//A task is running from the moment it is launched until tasks_complete_current is called.
+
+gboolean
+tasks_is_running ()
+{
+  return tasks.transfer.src != NULL;
 }
 
 gboolean
@@ -151,25 +173,18 @@ tasks_get_next_queued (GtkTreeIter *iter,
 
   while (valid)
     {
-      if (type)
+      gtk_tree_model_get (GTK_TREE_MODEL (tasks.list_store), iter,
+			  TASK_LIST_STORE_STATUS_FIELD, &status, -1);
+
+      if (status == TASK_STATUS_QUEUED)
 	{
 	  gtk_tree_model_get (GTK_TREE_MODEL (tasks.list_store), iter,
-			      TASK_LIST_STORE_STATUS_FIELD, &status,
 			      TASK_LIST_STORE_TYPE_FIELD, type,
 			      TASK_LIST_STORE_SRC_FIELD, src,
 			      TASK_LIST_STORE_DST_FIELD, dst,
 			      TASK_LIST_STORE_REMOTE_FS_ID_FIELD, fs,
 			      TASK_LIST_STORE_BATCH_ID_FIELD, batch_id,
 			      TASK_LIST_STORE_MODE_FIELD, mode, -1);
-	}
-      else
-	{
-	  gtk_tree_model_get (GTK_TREE_MODEL (tasks.list_store), iter,
-			      TASK_LIST_STORE_STATUS_FIELD, &status, -1);
-	}
-
-      if (status == TASK_STATUS_QUEUED)
-	{
 	  found = TRUE;
 	  break;
 	}

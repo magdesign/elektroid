@@ -253,6 +253,12 @@ progress_window_thread_runner (gpointer data_)
   return NULL;
 }
 
+gboolean
+progress_window_is_open ()
+{
+  return thread != NULL;
+}
+
 void
 progress_window_open (progress_window_runner runner_,
 		      progress_window_consumer consumer_,

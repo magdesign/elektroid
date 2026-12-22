@@ -44,6 +44,9 @@ void progress_window_set_label (const gchar * label);
 
 gboolean progress_window_is_active ();
 
+// The window can only be used by a single operation at a time.
+gboolean progress_window_is_open ();
+
 
 // Depending on the caller, the runner might be checking the status via progress_window_is_active or might setup a cancel callback.
 // cancel_cb will be called when the progress window is cancelled.

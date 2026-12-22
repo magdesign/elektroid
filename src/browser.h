@@ -128,20 +128,6 @@ struct browser
   GHashTable *folder_size_cache;
 };
 
-struct browser_drag_data_received_data
-{
-  GtkWidget *widget;
-  gchar **uris;
-  gchar *type_name;
-  gboolean has_progress_window;
-};
-
-struct browser_delete_items_data
-{
-  struct browser *browser;
-  gboolean has_progress_window;
-};
-
 extern struct browser local_browser;
 extern struct browser remote_browser;
 

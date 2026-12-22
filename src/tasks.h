@@ -88,6 +88,8 @@ extern struct tasks tasks;
 
 void tasks_init (GtkBuilder * builder);
 
+gboolean tasks_is_running ();
+
 gboolean tasks_get_next_queued (GtkTreeIter * iter,
 				enum task_type *type, gchar ** src,
 				gchar ** dst, gint * fs, guint * batch_id,

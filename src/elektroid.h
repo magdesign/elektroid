@@ -21,6 +21,8 @@
 #ifndef ELEKTROID_H
 #define ELEKTROID_H
 
+#include "browser.h"
+
 void elektroid_combo_box_set_value (GtkComboBox * object, guint value);
 
 guint elektroid_combo_box_get_value (GtkComboBox * combo);
@@ -29,11 +31,14 @@ void elektroid_add_upload_tasks (GtkWidget * object, gpointer data);
 
 void elektroid_add_download_tasks (GtkWidget * object, gpointer data);
 
-void elektroid_browser_drag_data_received_runner (gpointer data);
+void elektroid_browser_drag_data_received (struct browser *browser,
+					   const gchar * type_name,
+					   gchar ** uris,
+					   gboolean has_progress_window);
 
 gboolean elektroid_check_backend ();
 
-void elektroid_delete_items_runner (gpointer data);
+void elektroid_delete_items (struct browser *browser);
 
 void elektroid_refresh_devices ();
 

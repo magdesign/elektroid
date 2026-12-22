@@ -27,6 +27,7 @@
 #include <glib/gi18n.h>
 #include <glib/gprintf.h>
 #include "browser.h"
+#include "connectors/system.h"
 #include "editor.h"
 #include "local.h"
 #include "name_window.h"
@@ -84,7 +85,6 @@ void microbrute_destroy ();
 void microbrute_init ();
 
 static gchar *local_dir;
-static guint batch_id;
 
 extern struct maction_context maction_context;
 
@@ -415,6 +415,8 @@ elektroid_check_backend_int (gboolean startup)
 
   if (!connected)
     {
+      //The device might have been lost while there were tasks.
+      tasks_cancel_all (NULL, NULL);
       browser_reset (&remote_browser);
       elektroid_load_devices (startup);
     }
@@ -434,11 +436,8 @@ static void
 elektroid_cancel_all_tasks_and_wait ()
 {
   tasks_cancel_all (NULL, &tasks);
-  //In this case, the active waiting can not be avoided as the user has canceled the operation.
-  while (tasks.transfer.status == TASK_STATUS_RUNNING)
-    {
-      g_usleep (50000);
-    }
+  //In this case, waiting can not be avoided as the user has canceled the operation.
+  tasks_stop_thread ();
 }
 
 static void
@@ -447,9 +446,9 @@ elektroid_refresh_devices_int (gboolean startup)
   if (backend_check (BACKEND))
     {
       elektroid_cancel_all_tasks_and_wait ();
+      browser_reset (&remote_browser);	//This stops the thread using the backend.
       backend_destroy (BACKEND);
       maction_menu_clear (&maction_context);
-      browser_reset (&remote_browser);
     }
   elektroid_check_backend_int (startup);	//This triggers the actual devices refresh if there is no backend
 }
@@ -570,67 +569,102 @@ end:
   return err;
 }
 
-void
-elektroid_delete_items_runner (gpointer data)
+//The runner is run in another thread so everything needed from the GUI is collected in advance.
+
+struct elektroid_delete_items_data
 {
-  GList *list, *tree_path_list, *ref_list;
-  GtkTreeSelection *selection;
-  GtkTreeModel *model;
-  struct browser_delete_items_data *delete_data = data;
-  struct browser *browser = delete_data->browser;
+  struct browser *browser;
+  gchar *dir;
+  GPtrArray *items;
+  gboolean has_progress_window;
+};
 
-  selection = gtk_tree_view_get_selection (GTK_TREE_VIEW (browser->view));
-  model = GTK_TREE_MODEL (gtk_tree_view_get_model (browser->view));
-  tree_path_list = gtk_tree_selection_get_selected_rows (selection, &model);
-  ref_list = NULL;
+static void
+elektroid_delete_items_runner (gpointer user_data)
+{
+  struct elektroid_delete_items_data *data = user_data;
 
-  //A GtkTreeModel object can NOT be modified while iterating over the selection.
-  list = tree_path_list;
-  while (list)
+  for (guint i = 0; i < data->items->len; i++)
     {
-      GtkTreeRowReference *ref = gtk_tree_row_reference_new (model,
-							     list->data);
-      ref_list = g_list_append (ref_list, ref);
-
-      list = g_list_next (list);
-    }
-  g_list_free_full (tree_path_list, (GDestroyNotify) gtk_tree_path_free);
-
-  g_mutex_lock (&browser->mutex);
-  list = ref_list;
-  while (list)
-    {
-      GtkTreeIter iter;
-      struct item item;
-      GtkTreePath *tree_path = gtk_tree_row_reference_get_path (list->data);
-
-      gtk_tree_model_get_iter (model, &iter, tree_path);
-      browser_set_item (model, &iter, &item);
-
-      if (elektroid_delete_file
-	  (browser, browser->dir, &item, delete_data->has_progress_window))
-	{
-	  error_print ("Error while deleting file");
-	}
-
-      if (delete_data->has_progress_window && !progress_window_is_active ())
+      if (data->has_progress_window && !progress_window_is_active ())
 	{
 	  break;
 	}
 
-      list = g_list_next (list);
+      if (elektroid_delete_file (data->browser, data->dir,
+				 g_ptr_array_index (data->items, i),
+				 data->has_progress_window))
+	{
+	  error_print ("Error while deleting file");
+	}
     }
-  g_list_free_full (ref_list, (GDestroyNotify) gtk_tree_row_reference_free);
-  g_mutex_unlock (&browser->mutex);
-
-  g_free (delete_data);
-
-  g_idle_add (browser_load_dir_if_needed, browser);
 }
+
+static void
+elektroid_delete_items_consumer (gpointer user_data)
+{
+  struct elektroid_delete_items_data *data = user_data;
+
+  if (data->browser->fs_ops)
+    {
+      browser_load_dir_if_needed (data->browser);
+    }
+
+  g_ptr_array_free (data->items, TRUE);
+  g_free (data->dir);
+  g_free (data);
+}
+
+void
+elektroid_delete_items (struct browser *browser)
+{
+  GtkTreeIter iter;
+  GtkTreeModel *model = gtk_tree_view_get_model (browser->view);
+  GtkTreeSelection *selection = gtk_tree_view_get_selection (browser->view);
+  GList *rows = gtk_tree_selection_get_selected_rows (selection, NULL);
+  struct elektroid_delete_items_data *data =
+    g_malloc (sizeof (struct elektroid_delete_items_data));
+
+  data->browser = browser;
+  data->dir = g_strdup (browser->dir);
+  data->items = g_ptr_array_new_with_free_func (g_free);
+  data->has_progress_window = !browser_no_progress_needed (browser);
+
+  for (GList * row = rows; row; row = g_list_next (row))
+    {
+      if (gtk_tree_model_get_iter (model, &iter, row->data))
+	{
+	  struct item *item = g_malloc0 (sizeof (struct item));
+	  browser_set_item (model, &iter, item);
+	  g_ptr_array_add (data->items, item);
+	}
+    }
+  g_list_free_full (rows, (GDestroyNotify) gtk_tree_path_free);
+
+  if (data->has_progress_window)
+    {
+      progress_window_open (elektroid_delete_items_runner,
+			    elektroid_delete_items_consumer, NULL, data,
+			    PROGRESS_TYPE_PULSE, _("Deleting Files"),
+			    _("Deleting..."), TRUE);
+    }
+  else
+    {
+      elektroid_delete_items_runner (data);
+      elektroid_delete_items_consumer (data);
+    }
+}
+
+//The dialog belongs to the current task.
+static GtkWidget *overwrite_dialog;
 
 static gboolean
 elektroid_run_next (gpointer data)
 {
+  //These are kept while there are tasks being run.
+  static gboolean single_op = FALSE;
+  static gboolean audio_link = FALSE;
+  static gboolean mono_mix = FALSE;
   GtkTreeIter iter;
   enum task_type type;
   gchar *src;
@@ -638,27 +672,46 @@ elektroid_run_next (gpointer data)
   gint fs;
   guint batch_id, mode;
   GtkTreePath *path;
-  gboolean transfer_active, mono_mix = FALSE;
-  gboolean found = tasks_get_next_queued (&iter, &type, &src, &dst,
-					  &fs, &batch_id, &mode);
+  const struct fs_operations *ops = NULL;
   const gchar *status_human = tasks_get_human_status (TASK_STATUS_RUNNING);
 
-  transfer_active =
-    controllable_is_active (&tasks.transfer.control.controllable);
-
-  if (!transfer_active && found)
+  if (tasks_is_running ())
     {
-      const struct fs_operations *ops =
-	backend_get_fs_operations_by_id (BACKEND, fs);
+      //This will be called again when the current task ends.
+      return FALSE;
+    }
 
+  if (overwrite_dialog)
+    {
+      //The task was canceled while waiting for the user.
+      gtk_widget_destroy (overwrite_dialog);
+      overwrite_dialog = NULL;
+    }
+
+  if (tasks_get_next_queued (&iter, &type, &src, &dst, &fs, &batch_id, &mode))
+    {
+      ops = backend_get_fs_operations_by_id (BACKEND, fs);
+      if (!ops)
+	{
+	  error_print ("Filesystem not available. Canceling tasks...");
+	  g_free (src);
+	  g_free (dst);
+	  tasks_cancel_all (NULL, NULL);
+	}
+    }
+
+  if (ops)
+    {
       if (ops->options & FS_OPTION_SINGLE_OP)
 	{
 	  gtk_widget_set_sensitive (remote_box, FALSE);
 	  gtk_widget_set_sensitive (fs_combo, FALSE);
+	  single_op = TRUE;
 	}
 
-      if (ops->options & FS_OPTION_AUDIO_LINK)
+      if (ops->options & FS_OPTION_AUDIO_LINK && !audio_link)
 	{
+	  audio_link = TRUE;
 	  g_mutex_lock (&audio.control.controllable.mutex);
 	  mono_mix = audio.mono_mix;
 	  audio.mono_mix = FALSE;
@@ -714,10 +767,11 @@ elektroid_run_next (gpointer data)
     }
   else
     {
-      if (remote_browser.fs_ops &&
-	  remote_browser.fs_ops->options & FS_OPTION_SINGLE_OP)
+      if (single_op)
 	{
-	  gtk_widget_set_sensitive (remote_box, TRUE);
+	  single_op = FALSE;
+	  gtk_widget_set_sensitive (remote_box,
+				    remote_browser.fs_ops != NULL);
 	  gtk_widget_set_sensitive (fs_combo, TRUE);
 
 	  if (remote_browser.dirty)
@@ -727,8 +781,9 @@ elektroid_run_next (gpointer data)
 	    }
 	}
 
-      if (remote_browser.fs_ops->options & FS_OPTION_AUDIO_LINK)
+      if (audio_link)
 	{
+	  audio_link = FALSE;
 	  g_mutex_lock (&audio.control.controllable.mutex);
 	  audio.mono_mix = mono_mix;
 	  g_mutex_unlock (&audio.control.controllable.mutex);
@@ -753,9 +808,12 @@ elektroid_show_task_overwrite_dialog_response (GtkDialog *dialog,
   GtkWidget *checkbutton = user_data;
   gboolean apply_to_all =
     gtk_toggle_button_get_active (GTK_TOGGLE_BUTTON (checkbutton));
+
+  g_mutex_lock (&tasks.transfer.control.controllable.mutex);
   switch (response_id)
     {
     case GTK_RESPONSE_CANCEL:
+    case GTK_RESPONSE_DELETE_EVENT:
       //Cancel current task.
       tasks.transfer.status = TASK_STATUS_CANCELED;
       //Cancel all tasks belonging to the same batch.
@@ -771,6 +829,7 @@ elektroid_show_task_overwrite_dialog_response (GtkDialog *dialog,
 	}
       break;
     case GTK_RESPONSE_ACCEPT:
+      tasks.transfer.mode = TASK_MODE_REPLACE;
       if (apply_to_all)
 	{
 	  //Mark pending tasks as REPLACE.
@@ -779,11 +838,11 @@ elektroid_show_task_overwrite_dialog_response (GtkDialog *dialog,
       break;
     }
 
-  gtk_widget_destroy (GTK_WIDGET (dialog));
-
-  g_mutex_lock (&tasks.transfer.control.controllable.mutex);
   g_cond_signal (&tasks.transfer.control.cond);
   g_mutex_unlock (&tasks.transfer.control.controllable.mutex);
+
+  overwrite_dialog = NULL;
+  gtk_widget_destroy (GTK_WIDGET (dialog));
 }
 
 static gboolean
@@ -797,6 +856,8 @@ elektroid_show_task_overwrite_dialog (gpointer data)
 				   GTK_MESSAGE_WARNING, GTK_BUTTONS_NONE,
 				   _("Replace file “%s”?"),
 				   (gchar *) data);
+  g_free (data);
+  overwrite_dialog = dialog;
   gtk_dialog_add_buttons (GTK_DIALOG (dialog), _("_Cancel"),
 			  GTK_RESPONSE_CANCEL, _("_Skip"),
 			  GTK_RESPONSE_REJECT, _("_Replace"),
@@ -819,112 +880,308 @@ elektroid_show_task_overwrite_dialog (gpointer data)
   return FALSE;
 }
 
-//Close the preparing tasks progress dialog if it is open.
-static gboolean
-elektroid_close_progress_window_dialog (gpointer data)
-{
-  progress_window_cancel ();
-  return FALSE;
-}
+//This is called with the task mutex locked.
 
 static void
-elektroid_check_file_and_wait (gchar *path, struct browser *browser)
+elektroid_check_file_and_wait (gchar *path, struct backend *backend,
+			       const struct fs_operations *fs_ops)
 {
-  const struct fs_operations *fs_ops = browser->fs_ops;
-  if (fs_ops->file_exists && fs_ops->file_exists (browser->backend, path))
+  if (fs_ops->file_exists && fs_ops->file_exists (backend, path))
     {
       switch (tasks.transfer.mode)
 	{
 	case TASK_MODE_ASK:
-	  g_idle_add (elektroid_close_progress_window_dialog, NULL);
-	  g_idle_add (elektroid_show_task_overwrite_dialog, path);
-	  g_cond_wait (&tasks.transfer.control.cond,
-		       &tasks.transfer.control.controllable.mutex);
+	  g_idle_add (elektroid_show_task_overwrite_dialog, g_strdup (path));
+	  while (tasks.transfer.mode == TASK_MODE_ASK &&
+		 tasks.transfer.status == TASK_STATUS_RUNNING &&
+		 tasks.transfer.control.controllable.active)
+	    {
+	      g_cond_wait (&tasks.transfer.control.cond,
+			   &tasks.transfer.control.controllable.mutex);
+	    }
 	  break;
 	case TASK_MODE_SKIP:
 	  tasks.transfer.status = TASK_STATUS_CANCELED;
 	  break;
 	}
     }
+
+  //Nothing must be overwritten if the task was canceled while waiting.
+  if (!tasks.transfer.control.controllable.active)
+    {
+      tasks.transfer.status = TASK_STATUS_CANCELED;
+    }
 }
+
+static void
+elektroid_set_transfer_status_from_err (gint err)
+{
+  gboolean active =
+    controllable_is_active (&tasks.transfer.control.controllable);
+
+  if (!active || err == -ECANCELED)
+    {
+      tasks.transfer.status = TASK_STATUS_CANCELED;
+    }
+  else
+    {
+      tasks.transfer.status = err ? TASK_STATUS_COMPLETED_ERROR :
+	TASK_STATUS_COMPLETED_OK;
+    }
+}
+
+static gboolean
+elektroid_reload_after_upload (gpointer data)
+{
+  gchar *dst_dir = data;
+
+  if (remote_browser.fs_ops && remote_browser.dir &&
+      tasks.transfer.fs_ops == remote_browser.fs_ops &&
+      !strncmp (dst_dir, remote_browser.dir, strlen (remote_browser.dir)))
+    {
+      browser_load_dir_if_needed (&remote_browser);
+    }
+
+  g_free (dst_dir);
+
+  return FALSE;
+}
+
+//The remote browser must not be used from the task threads as it belongs to
+//the GUI and might change or be reset while the task is running.
 
 static gpointer
 elektroid_upload_task_runner (gpointer data)
 {
   gint err;
-  gboolean active;
   struct idata idata;
-  gchar *dst_dir, *upload_path;
+  gchar *upload_path;
+  const struct fs_operations *fs_ops = tasks.transfer.fs_ops;
 
   debug_print (1, "Local path: %s", tasks.transfer.src);
   debug_print (1, "Remote path: %s", tasks.transfer.dst);
 
-  if (remote_browser.fs_ops->mkdir
-      && remote_browser.fs_ops->mkdir (BACKEND, tasks.transfer.dst))
+  if (fs_ops->mkdir && fs_ops->mkdir (BACKEND, tasks.transfer.dst))
     {
       error_print ("Error while creating remote %s dir", tasks.transfer.dst);
-      tasks.transfer.status = TASK_STATUS_COMPLETED_ERROR;
-      return NULL;
-    }
-
-  err = tasks.transfer.fs_ops->load (BACKEND, tasks.transfer.src, &idata,
-				     &tasks.transfer.control);
-  if (err)
-    {
-      error_print ("Error while loading file");
       tasks.transfer.status = TASK_STATUS_COMPLETED_ERROR;
       goto end;
     }
 
-  debug_print (1, "Writing from file %s (filesystem %s)...",
-	       tasks.transfer.src, tasks.transfer.fs_ops->name);
-
-  upload_path = remote_browser.fs_ops->get_upload_path (BACKEND,
-							remote_browser.fs_ops,
-							tasks.transfer.dst,
-							tasks.transfer.src,
-							&idata);
-  g_mutex_lock (&tasks.transfer.control.controllable.mutex);
-  elektroid_check_file_and_wait (upload_path, &remote_browser);
-  g_mutex_unlock (&tasks.transfer.control.controllable.mutex);
-  if (tasks.transfer.status == TASK_STATUS_CANCELED)
+  err = fs_ops->load (BACKEND, tasks.transfer.src, &idata,
+		      &tasks.transfer.control);
+  if (err)
     {
+      error_print ("Error while loading file");
+      elektroid_set_transfer_status_from_err (err);
+      goto end;
+    }
+
+  debug_print (1, "Writing from file %s (filesystem %s)...",
+	       tasks.transfer.src, fs_ops->name);
+
+  upload_path = fs_ops->get_upload_path (BACKEND, fs_ops, tasks.transfer.dst,
+					 tasks.transfer.src, &idata);
+  if (!upload_path)
+    {
+      error_print ("Error while getting the upload path");
+      tasks.transfer.status = TASK_STATUS_COMPLETED_ERROR;
       goto cleanup;
     }
 
-  err = tasks.transfer.fs_ops->upload (BACKEND, upload_path, &idata,
-				       &tasks.transfer.control);
+  g_mutex_lock (&tasks.transfer.control.controllable.mutex);
+  elektroid_check_file_and_wait (upload_path, BACKEND, fs_ops);
+  g_mutex_unlock (&tasks.transfer.control.controllable.mutex);
 
-  active = controllable_is_active (&tasks.transfer.control.controllable);
-  if (err)
+  if (tasks.transfer.status != TASK_STATUS_CANCELED)
     {
-      if (active && err != -ECANCELED)
+      err = fs_ops->upload (BACKEND, upload_path, &idata,
+			    &tasks.transfer.control);
+      if (err)
 	{
 	  error_print ("Error while uploading");
+	}
+      else if (!(fs_ops->options & FS_OPTION_SINGLE_OP))
+	{
+	  g_idle_add (elektroid_reload_after_upload,
+		      g_path_get_dirname (upload_path));
+	}
+      elektroid_set_transfer_status_from_err (err);
+    }
+
+  g_free (upload_path);
+
+cleanup:
+  idata_clear (&idata);
+end:
+  g_idle_add (tasks_complete_current, &tasks);
+  g_idle_add (elektroid_run_next, NULL);
+  return NULL;
+}
+
+struct elektroid_task_paths
+{
+  gchar *src;
+  gchar *dst;
+};
+
+//Adding tasks might take long as directories are read recursively. Thus, it is
+//done in 3 steps. First, everything needed from the GUI is collected. Then, the
+//runner, which might be run in another thread and must not use GTK, builds the
+//list of paths. Finally, the consumer adds the tasks from the main loop.
+
+struct elektroid_add_tasks_data
+{
+  enum task_type type;
+  GPtrArray *names;		//Paths relative to src_dirs
+  GPtrArray *src_dirs;
+  gchar *dst_dir;
+  struct browser *move_browser;	//If set, paths are moved inside this browser and no tasks are created.
+  const struct fs_operations *move_fs_ops;
+  const struct fs_operations *local_fs_ops;
+  const struct fs_operations *remote_fs_ops;
+  GArray *paths;
+  gboolean has_progress_window;
+  gboolean canceled;
+};
+
+static struct elektroid_add_tasks_data *
+elektroid_add_tasks_data_new (enum task_type type, const gchar *dst_dir,
+			      gboolean has_progress_window)
+{
+  struct elektroid_add_tasks_data *data =
+    g_malloc0 (sizeof (struct elektroid_add_tasks_data));
+  data->type = type;
+  data->names = g_ptr_array_new_with_free_func (g_free);
+  data->src_dirs = g_ptr_array_new_with_free_func (g_free);
+  data->dst_dir = g_strdup (dst_dir);
+  data->local_fs_ops = local_browser.fs_ops;
+  data->remote_fs_ops = remote_browser.fs_ops;
+  data->paths = g_array_new (FALSE, FALSE,
+			     sizeof (struct elektroid_task_paths));
+  data->has_progress_window = has_progress_window;
+  return data;
+}
+
+static void
+elektroid_add_tasks_data_add_path (struct elektroid_add_tasks_data *data,
+				   gchar *src, gchar *dst)
+{
+  struct elektroid_task_paths paths = {.src = src,.dst = dst };
+  g_array_append_val (data->paths, paths);
+}
+
+static gboolean
+elektroid_add_tasks_is_canceled (struct elektroid_add_tasks_data *data)
+{
+  if (data->has_progress_window && !progress_window_is_active ())
+    {
+      data->canceled = TRUE;
+    }
+  return data->canceled;
+}
+
+static void
+elektroid_add_upload_task_path (struct elektroid_add_tasks_data *data,
+				const gchar *rel_path, const gchar *src_dir)
+{
+  struct item_iterator iter;
+  gchar *path, *src_abs_path, *rel_path_trans;
+  enum path_type type = backend_get_path_type (BACKEND);
+
+  if (elektroid_add_tasks_is_canceled (data))
+    {
+      return;
+    }
+
+  rel_path_trans = path_translate (PATH_SYSTEM, rel_path);
+  src_abs_path = path_chain (PATH_SYSTEM, src_dir, rel_path_trans);
+  g_free (rel_path_trans);
+
+  //Check if the item is a dir. If error, it's not.
+  if (data->local_fs_ops->readdir (NULL, &iter, src_abs_path, NULL))
+    {
+      rel_path_trans = path_translate (type, rel_path);
+      gchar *dst_abs_path = path_chain (type, data->dst_dir, rel_path_trans);
+      g_free (rel_path_trans);
+
+      elektroid_add_tasks_data_add_path (data, src_abs_path,
+					 g_path_get_dirname (dst_abs_path));
+      g_free (dst_abs_path);
+      return;
+    }
+
+  //If there is no mkdir, there is no recursive case.
+  while (data->remote_fs_ops->mkdir && !data->canceled &&
+	 !item_iterator_next (&iter))
+    {
+      path = path_chain (PATH_INTERNAL, rel_path, iter.item.name);
+      elektroid_add_upload_task_path (data, path, src_dir);
+      g_free (path);
+    }
+
+  item_iterator_free (&iter);
+  g_free (src_abs_path);
+}
+
+static gpointer
+elektroid_download_task_runner (gpointer userdata)
+{
+  gint err;
+  struct idata idata;
+  gchar *dst_path;
+  const struct fs_operations *fs_ops = tasks.transfer.fs_ops;
+
+  debug_print (1, "Remote path: %s", tasks.transfer.src);
+  debug_print (1, "Local dir: %s", tasks.transfer.dst);
+
+  if (system_mkdir (NULL, tasks.transfer.dst))
+    {
+      error_print ("Error while creating local %s dir", tasks.transfer.dst);
+      tasks.transfer.status = TASK_STATUS_COMPLETED_ERROR;
+      goto end;
+    }
+
+  err = fs_ops->download (BACKEND, tasks.transfer.src, &idata,
+			  &tasks.transfer.control);
+  if (err)
+    {
+      error_print ("Error while downloading");
+      elektroid_set_transfer_status_from_err (err);
+      goto end;
+    }
+
+  dst_path = fs_ops->get_download_path (BACKEND, fs_ops, tasks.transfer.dst,
+					tasks.transfer.src, &idata);
+  if (!dst_path)
+    {
+      error_print ("Error while getting the download path");
+      tasks.transfer.status = TASK_STATUS_COMPLETED_ERROR;
+      goto cleanup;
+    }
+
+  g_mutex_lock (&tasks.transfer.control.controllable.mutex);
+  elektroid_check_file_and_wait (dst_path, NULL, local_browser.fs_ops);
+  g_mutex_unlock (&tasks.transfer.control.controllable.mutex);
+
+  if (tasks.transfer.status != TASK_STATUS_CANCELED)
+    {
+      debug_print (1, "Writing %d bytes to file %s (filesystem %s)...",
+		   idata.content->len, dst_path, fs_ops->name);
+      err = fs_ops->save (BACKEND, dst_path, &idata, &tasks.transfer.control);
+      if (err)
+	{
+	  error_print ("Error while saving %s", dst_path);
 	  tasks.transfer.status = TASK_STATUS_COMPLETED_ERROR;
 	}
       else
 	{
-	  tasks.transfer.status = TASK_STATUS_CANCELED;
+	  tasks.transfer.status = TASK_STATUS_COMPLETED_OK;
+	  g_idle_add (browser_load_dir_if_needed, &local_browser);
 	}
     }
-  else
-    {
-      tasks.transfer.status = active ?
-	TASK_STATUS_COMPLETED_OK : TASK_STATUS_CANCELED;
-    }
 
-  dst_dir = g_path_get_dirname (upload_path);
-  if (!err && tasks.transfer.fs_ops == remote_browser.fs_ops &&
-      !strncmp (dst_dir, remote_browser.dir,
-		strlen (remote_browser.dir))
-      && !(tasks.transfer.fs_ops->options & FS_OPTION_SINGLE_OP))
-    {
-      g_idle_add (browser_load_dir_if_needed, &remote_browser);
-    }
-
-  g_free (upload_path);
-  g_free (dst_dir);
+  g_free (dst_path);
 
 cleanup:
   idata_clear (&idata);
@@ -935,204 +1192,14 @@ end:
 }
 
 static void
-elektroid_add_upload_task_path (const gchar *rel_path,
-				const gchar *src_dir, const gchar *dst_dir,
-				gboolean has_progress_window)
-{
-  struct item_iterator iter;
-  gchar *path, *src_abs_path, *rel_path_trans;
-  enum path_type type = backend_get_path_type (BACKEND);
-
-  if (has_progress_window && !progress_window_is_active ())
-    {
-      return;
-    }
-
-  rel_path_trans = path_translate (PATH_SYSTEM, rel_path);
-  src_abs_path = path_chain (PATH_SYSTEM, src_dir, rel_path_trans);
-  g_free (rel_path_trans);
-
-  //Check if the item is a dir. If error, it's not.
-  if (local_browser.fs_ops->readdir (NULL, &iter, src_abs_path, NULL))
-    {
-      rel_path_trans = path_translate (type, rel_path);
-      gchar *dst_abs_path = path_chain (type, dst_dir, rel_path_trans);
-      g_free (rel_path_trans);
-
-      gchar *dst_abs_dir = g_path_get_dirname (dst_abs_path);
-      tasks_add (TASK_TYPE_UPLOAD, src_abs_path, dst_abs_dir,
-		 remote_browser.fs_ops->id, BACKEND);
-      g_free (dst_abs_path);
-      goto cleanup;
-    }
-
-  if (!remote_browser.fs_ops->mkdir)
-    {				//No recursive case.
-      goto cleanup_iter;
-    }
-
-  while (!item_iterator_next (&iter))
-    {
-      path = path_chain (PATH_INTERNAL, rel_path, iter.item.name);
-      elektroid_add_upload_task_path (path, src_dir, dst_dir,
-				      has_progress_window);
-      g_free (path);
-    }
-
-cleanup_iter:
-  item_iterator_free (&iter);
-cleanup:
-  g_free (src_abs_path);
-}
-
-static void
-elektroid_add_upload_tasks_runner (gpointer data)
-{
-  GtkTreeIter iter;
-  GList *selected_rows;
-  gboolean queued_before, queued_after;
-  gboolean *has_progress_window = data;
-  GtkTreeModel *model = gtk_tree_view_get_model (local_browser.view);
-  GtkTreeSelection *sel = gtk_tree_view_get_selection (local_browser.view);
-
-  queued_before = tasks_get_next_queued (&iter, NULL, NULL, NULL,
-					 NULL, NULL, NULL);
-
-  selected_rows = gtk_tree_selection_get_selected_rows (sel, NULL);
-  while (selected_rows)
-    {
-      struct item item;
-      GtkTreeIter path_iter;
-      GtkTreePath *path = selected_rows->data;
-
-      gtk_tree_model_get_iter (model, &path_iter, path);
-      browser_set_item (model, &path_iter, &item);
-      elektroid_add_upload_task_path (item.name, local_browser.dir,
-				      remote_browser.dir,
-				      *has_progress_window);
-
-      if (*has_progress_window && !progress_window_is_active ())
-	{
-	  break;
-	}
-
-      selected_rows = g_list_next (selected_rows);
-    }
-  g_list_free_full (selected_rows, (GDestroyNotify) gtk_tree_path_free);
-
-  queued_after = tasks_get_next_queued (&iter, NULL, NULL, NULL,
-					NULL, NULL, NULL);
-  if (!queued_before && queued_after)
-    {
-      g_idle_add (elektroid_run_next, NULL);
-    }
-
-  g_free (has_progress_window);
-}
-
-void
-elektroid_add_upload_tasks (GtkWidget *object, gpointer data)
-{
-  GtkTreeSelection *sel = gtk_tree_view_get_selection (local_browser.view);
-  gboolean *has_progress_window = g_malloc (sizeof (gboolean));
-
-  if (!gtk_tree_selection_count_selected_rows (sel))
-    {
-      return;
-    }
-
-  if (browser_no_progress_needed (&local_browser))
-    {
-      *has_progress_window = FALSE;
-      elektroid_add_upload_tasks_runner (has_progress_window);
-    }
-  else
-    {
-      *has_progress_window = TRUE;
-      progress_window_open (elektroid_add_upload_tasks_runner, NULL, NULL,
-			    has_progress_window, PROGRESS_TYPE_PULSE,
-			    _("Preparing Tasks"), _("Waiting..."), TRUE);
-    }
-}
-
-static gpointer
-elektroid_download_task_runner (gpointer userdata)
-{
-  gint err;
-  struct idata idata;
-  gchar *dst_path;
-
-  debug_print (1, "Remote path: %s", tasks.transfer.src);
-  debug_print (1, "Local dir: %s", tasks.transfer.dst);
-
-  if (local_browser.fs_ops->mkdir (local_browser.backend, tasks.transfer.dst))
-    {
-      error_print ("Error while creating local %s dir", tasks.transfer.dst);
-      tasks.transfer.status = TASK_STATUS_COMPLETED_ERROR;
-      goto end_no_dir;
-    }
-
-  err = tasks.transfer.fs_ops->download (BACKEND, tasks.transfer.src, &idata,
-					 &tasks.transfer.control);
-
-  g_mutex_lock (&tasks.transfer.control.controllable.mutex);
-  if (err)
-    {
-      if (tasks.transfer.control.controllable.active && err != -ECANCELED)
-	{
-	  error_print ("Error while downloading");
-	  tasks.transfer.status = TASK_STATUS_COMPLETED_ERROR;
-	}
-      else
-	{
-	  tasks.transfer.status = TASK_STATUS_CANCELED;
-	}
-      goto end_with_download_error;
-    }
-
-  dst_path = remote_browser.fs_ops->get_download_path (BACKEND,
-						       remote_browser.fs_ops,
-						       tasks.transfer.dst,
-						       tasks.transfer.src,
-						       &idata);
-  elektroid_check_file_and_wait (dst_path, &local_browser);
-
-  if (tasks.transfer.status != TASK_STATUS_CANCELED)
-    {
-      debug_print (1, "Writing %d bytes to file %s (filesystem %s)...",
-		   idata.content->len, dst_path, tasks.transfer.fs_ops->name);
-      err = tasks.transfer.fs_ops->save (BACKEND, dst_path, &idata,
-					 &tasks.transfer.control);
-      if (!err)
-	{
-	  tasks.transfer.status = TASK_STATUS_COMPLETED_OK;
-	  g_idle_add (browser_load_dir_if_needed, &local_browser);
-	}
-    }
-  g_free (dst_path);
-
-  idata_clear (&idata);
-
-end_with_download_error:
-  g_mutex_unlock (&tasks.transfer.control.controllable.mutex);
-
-  g_idle_add (tasks_complete_current, &tasks);
-  g_idle_add (elektroid_run_next, NULL);
-
-end_no_dir:
-  return NULL;
-}
-
-static void
-elektroid_add_download_task_path (const gchar *rel_path,
-				  const gchar *src_dir, const gchar *dst_dir,
-				  gboolean has_progress_window)
+elektroid_add_download_task_path (struct elektroid_add_tasks_data *data,
+				  const gchar *rel_path, const gchar *src_dir)
 {
   struct item_iterator iter;
   gchar *path, *filename, *src_abs_path, *rel_path_trans;
   enum path_type type = backend_get_path_type (BACKEND);
 
-  if (has_progress_window && !progress_window_is_active ())
+  if (elektroid_add_tasks_is_canceled (data))
     {
       return;
     }
@@ -1142,109 +1209,212 @@ elektroid_add_download_task_path (const gchar *rel_path,
   g_free (rel_path_trans);
 
   //Check if the item is a dir. If error, it's not.
-  if (remote_browser.fs_ops->readdir (BACKEND, &iter, src_abs_path, NULL))
+  if (data->remote_fs_ops->readdir (BACKEND, &iter, src_abs_path, NULL))
     {
       rel_path_trans = path_translate (PATH_SYSTEM, rel_path);
-      gchar *dst_abs_path = path_chain (PATH_SYSTEM, dst_dir, rel_path_trans);
+      gchar *dst_abs_path = path_chain (PATH_SYSTEM, data->dst_dir,
+					rel_path_trans);
       g_free (rel_path_trans);
 
-      gchar *dst_abs_dir = g_path_get_dirname (dst_abs_path);
-      tasks_add (TASK_TYPE_DOWNLOAD, src_abs_path, dst_abs_dir,
-		 remote_browser.fs_ops->id, BACKEND);
-      g_free (dst_abs_dir);
+      elektroid_add_tasks_data_add_path (data, src_abs_path,
+					 g_path_get_dirname (dst_abs_path));
       g_free (dst_abs_path);
-      goto cleanup;
+      return;
     }
 
-  while (!item_iterator_next (&iter))
+  while (!data->canceled && !item_iterator_next (&iter))
     {
-      filename = item_get_filename (&iter.item,
-				    remote_browser.fs_ops->options);
+      filename = item_get_filename (&iter.item, data->remote_fs_ops->options);
       path = path_chain (PATH_INTERNAL, rel_path, filename);
-      elektroid_add_download_task_path (path, src_dir, dst_dir,
-					has_progress_window);
-      debug_print (1, "name: %s", filename);
+      elektroid_add_download_task_path (data, path, src_dir);
       g_free (path);
       g_free (filename);
-      debug_print (1, "next");
     }
 
   item_iterator_free (&iter);
-cleanup:
   g_free (src_abs_path);
 }
 
 static void
-elektroid_add_download_tasks_runner (gpointer data)
+elektroid_move_path (struct elektroid_add_tasks_data *data,
+		     const gchar *name, const gchar *src_dir)
 {
-  GtkTreeIter iter;
-  GList *selected_rows;
-  gboolean queued_before, queued_after;
-  gboolean *has_progress_window = data;
-  GtkTreeModel *model = gtk_tree_view_get_model (remote_browser.view);
-  GtkTreeSelection *sel = gtk_tree_view_get_selection (remote_browser.view);
+  gint err;
+  gchar *src_path, *dst_path;
+  struct backend *backend = data->move_browser->backend;
+  enum path_type type = backend_get_path_type (backend);
 
-  queued_before = tasks_get_next_queued (&iter, NULL, NULL, NULL,
-					 NULL, NULL, NULL);
-
-  selected_rows = gtk_tree_selection_get_selected_rows (sel, NULL);
-  while (selected_rows)
+  if (!strcmp (src_dir, data->dst_dir))
     {
-      gchar *filename;
-      struct item item;
-      GtkTreeIter path_iter;
-      GtkTreePath *path = selected_rows->data;
+      debug_print (1, MSG_WARN_SAME_SRC_DST);
+      return;
+    }
 
-      gtk_tree_model_get_iter (model, &path_iter, path);
-      browser_set_item (model, &path_iter, &item);
-      filename = item_get_filename (&item, remote_browser.fs_ops->options);
-      elektroid_add_download_task_path (filename, remote_browser.dir,
-					local_browser.dir,
-					*has_progress_window);
-      g_free (filename);
+  if (!data->move_fs_ops->move)
+    {
+      error_print ("Moving is not supported by this filesystem");
+      return;
+    }
 
-      if (*has_progress_window && !progress_window_is_active ())
+  src_path = path_chain (type, src_dir, name);
+  dst_path = path_chain (type, data->dst_dir, name);
+  err = data->move_fs_ops->move (backend, src_path, dst_path);
+  if (err)
+    {
+      error_print ("Error while moving from “%s” to “%s”: %s.",
+		   src_path, dst_path, g_strerror (-err));
+    }
+  g_free (src_path);
+  g_free (dst_path);
+}
+
+static void
+elektroid_add_tasks_runner (gpointer user_data)
+{
+  struct elektroid_add_tasks_data *data = user_data;
+
+  for (guint i = 0; i < data->names->len; i++)
+    {
+      const gchar *name = g_ptr_array_index (data->names, i);
+      const gchar *src_dir = g_ptr_array_index (data->src_dirs, i);
+
+      if (elektroid_add_tasks_is_canceled (data))
 	{
 	  break;
 	}
 
-      selected_rows = g_list_next (selected_rows);
+      if (data->move_browser)
+	{
+	  elektroid_move_path (data, name, src_dir);
+	}
+      else if (data->type == TASK_TYPE_UPLOAD)
+	{
+	  elektroid_add_upload_task_path (data, name, src_dir);
+	}
+      else
+	{
+	  elektroid_add_download_task_path (data, name, src_dir);
+	}
     }
-  g_list_free_full (selected_rows, (GDestroyNotify) gtk_tree_path_free);
+}
 
-  queued_after = tasks_get_next_queued (&iter, NULL, NULL, NULL,
-					NULL, NULL, NULL);
-  if (!queued_before && queued_after)
+static void
+elektroid_add_tasks_consumer (gpointer user_data)
+{
+  struct elektroid_add_tasks_data *data = user_data;
+  //The device might have been lost while preparing the tasks.
+  gboolean add = !data->canceled && data->remote_fs_ops &&
+    backend_check (BACKEND) &&
+    backend_get_fs_operations_by_id (BACKEND, data->remote_fs_ops->id) ==
+    data->remote_fs_ops;
+
+  for (guint i = 0; i < data->paths->len; i++)
     {
+      struct elektroid_task_paths *paths =
+	&g_array_index (data->paths, struct elektroid_task_paths, i);
+      if (add)
+	{
+	  tasks_add (data->type, paths->src, paths->dst,
+		     data->remote_fs_ops->id, BACKEND);
+	}
+      g_free (paths->src);
+      g_free (paths->dst);
+    }
+
+  if (add && data->paths->len)
+    {
+      tasks.batch_id++;
       g_idle_add (elektroid_run_next, NULL);
     }
 
-  g_free (has_progress_window);
+  if (data->move_browser && data->move_browser->fs_ops)
+    {
+      browser_load_dir_if_needed (data->move_browser);
+    }
+
+  g_array_free (data->paths, TRUE);
+  g_ptr_array_free (data->names, TRUE);
+  g_ptr_array_free (data->src_dirs, TRUE);
+  g_free (data->dst_dir);
+  g_free (data);
+}
+
+static void
+elektroid_add_tasks_start (struct elektroid_add_tasks_data *data)
+{
+  //The window is modal but it is still possible to drop files from other applications.
+  if (data->has_progress_window && progress_window_is_open ())
+    {
+      error_print ("Another operation is in progress. Skipping...");
+      data->canceled = TRUE;
+      elektroid_add_tasks_consumer (data);
+      return;
+    }
+
+  if (data->has_progress_window)
+    {
+      gboolean move = data->move_browser != NULL;
+      progress_window_open (elektroid_add_tasks_runner,
+			    elektroid_add_tasks_consumer, NULL, data,
+			    PROGRESS_TYPE_PULSE,
+			    move ? _("Moving Files") : _("Preparing Tasks"),
+			    move ? _("Moving...") : _("Waiting..."), TRUE);
+    }
+  else
+    {
+      elektroid_add_tasks_runner (data);
+      elektroid_add_tasks_consumer (data);
+    }
+}
+
+static void
+elektroid_add_tasks_from_selection (enum task_type type, struct browser *src,
+				    struct browser *dst)
+{
+  GtkTreeIter iter;
+  struct item item;
+  struct elektroid_add_tasks_data *data;
+  GtkTreeModel *model = gtk_tree_view_get_model (src->view);
+  GtkTreeSelection *sel = gtk_tree_view_get_selection (src->view);
+  GList *rows = gtk_tree_selection_get_selected_rows (sel, NULL);
+
+  if (!rows || !remote_browser.fs_ops)
+    {
+      g_list_free_full (rows, (GDestroyNotify) gtk_tree_path_free);
+      return;
+    }
+
+  data = elektroid_add_tasks_data_new (type, dst->dir,
+				       !browser_no_progress_needed (src));
+
+  for (GList * row = rows; row; row = g_list_next (row))
+    {
+      if (gtk_tree_model_get_iter (model, &iter, row->data))
+	{
+	  browser_set_item (model, &iter, &item);
+	  g_ptr_array_add (data->names, type == TASK_TYPE_UPLOAD ?
+			   g_strdup (item.name) :
+			   item_get_filename (&item, src->fs_ops->options));
+	  g_ptr_array_add (data->src_dirs, g_strdup (src->dir));
+	}
+    }
+  g_list_free_full (rows, (GDestroyNotify) gtk_tree_path_free);
+
+  elektroid_add_tasks_start (data);
+}
+
+void
+elektroid_add_upload_tasks (GtkWidget *object, gpointer data)
+{
+  elektroid_add_tasks_from_selection (TASK_TYPE_UPLOAD, &local_browser,
+				      &remote_browser);
 }
 
 void
 elektroid_add_download_tasks (GtkWidget *object, gpointer data)
 {
-  GtkTreeSelection *sel = gtk_tree_view_get_selection (remote_browser.view);
-  gboolean *has_progress_window = g_malloc (sizeof (gboolean));
-
-  if (!gtk_tree_selection_count_selected_rows (sel))
-    {
-      return;
-    }
-
-  if (browser_no_progress_needed (&remote_browser))
-    {
-      *has_progress_window = FALSE;
-      elektroid_add_download_tasks_runner (has_progress_window);
-    }
-  else
-    {
-      *has_progress_window = TRUE;
-      progress_window_open (elektroid_add_download_tasks_runner, NULL, NULL,
-			    has_progress_window, PROGRESS_TYPE_PULSE,
-			    _("Preparing Tasks"), _("Waiting..."), TRUE);
-    }
+  elektroid_add_tasks_from_selection (TASK_TYPE_DOWNLOAD, &remote_browser,
+				      &local_browser);
 }
 
 static void
@@ -1335,6 +1505,8 @@ elektroid_set_device_consumer (gpointer data)
 {
   struct elektroid_set_device_data *set_device_data = data;
 
+  elektroid_update_midi_status ();
+
   if (set_device_data->err)
     {
       if (set_device_data->err != -ECANCELED)
@@ -1371,7 +1543,6 @@ elektroid_set_device_runner (gpointer user_data)
 
   data->err = backend_init_connector (BACKEND, backend_device, NULL,
 				      controllable);
-  elektroid_update_midi_status ();
 }
 
 static void
@@ -1389,6 +1560,11 @@ elektroid_set_device (GtkWidget *object, gpointer data)
   struct elektroid_set_device_data *set_device_data;
 
   elektroid_cancel_all_tasks_and_wait ();
+
+  if (backend_check (BACKEND))
+    {
+      browser_reset (&remote_browser);	//This stops the thread using the backend.
+    }
 
   if (!gtk_combo_box_get_active_iter (GTK_COMBO_BOX (devices_combo), &iter))
     {
@@ -1442,40 +1618,12 @@ elektroid_set_device (GtkWidget *object, gpointer data)
 }
 
 static void
-elektroid_dnd_received_browser (const gchar *dir, const gchar *name,
-				const gchar *filename,
-				struct browser *browser)
-{
-  gchar *dst_path;
-  gint res;
-  enum path_type type = backend_get_path_type (browser->backend);
-
-  if (strcmp (dir, browser->dir))
-    {
-      dst_path = path_chain (type, browser->dir, name);
-      res = browser->fs_ops->move (browser->backend, filename, dst_path);
-      if (res)
-	{
-	  error_print ("Error while moving from “%s” to “%s”: %s.",
-		       filename, dst_path, g_strerror (-res));
-	}
-      g_free (dst_path);
-      g_idle_add (browser_load_dir_if_needed, browser);
-    }
-  else
-    {
-      debug_print (1, MSG_WARN_SAME_SRC_DST);
-    }
-}
-
-static void
-elektroid_add_upload_task_slot (const gchar *name,
+elektroid_add_upload_task_slot (struct elektroid_add_tasks_data *data,
 				const gchar *src_file_path, gint slot)
 {
   GtkTreeIter iter;
   struct item item;
-  gchar *dst_file_path, *filename;
-  GString *str;
+  gchar *filename;
   GtkTreeModel *model = gtk_tree_view_get_model (remote_browser.view);
 
   if (gtk_tree_model_get_iter (model, &iter, remote_browser.dnd_motion_path))
@@ -1491,100 +1639,68 @@ elektroid_add_upload_task_slot (const gchar *name,
       browser_set_item (model, &iter, &item);
 
       filename = item_get_filename (&item, remote_browser.fs_ops->options);
-      str = g_string_new (NULL);
-      g_string_append_printf (str, "%s%s%s", remote_browser.dir,
-			      strcmp (remote_browser.dir, "/") ?
-			      "/" : "", filename);
+      elektroid_add_tasks_data_add_path (data, g_strdup (src_file_path),
+					 path_chain (PATH_INTERNAL,
+						     remote_browser.dir,
+						     filename));
       g_free (filename);
-      dst_file_path = g_string_free (str, FALSE);
-
-      tasks_add (TASK_TYPE_UPLOAD, src_file_path, dst_file_path,
-		 remote_browser.fs_ops->id, BACKEND);
     }
 }
 
 void
-elektroid_browser_drag_data_received_runner (gpointer user_data)
+elektroid_browser_drag_data_received (struct browser *browser,
+				      const gchar *type_name, gchar **uris,
+				      gboolean has_progress_window)
 {
-  GtkTreeIter iter;
-  gboolean queued_before, queued_after;
-  struct browser_drag_data_received_data *data = user_data;
-  gboolean has_progress_window = data->has_progress_window;
-  GtkWidget *widget = data->widget;
+  struct elektroid_add_tasks_data *data;
+  gboolean from_remote = !strcmp (type_name, TEXT_URI_LIST_ELEKTROID);
+  gboolean to_remote = browser == &remote_browser;
+  enum path_type type = PATH_TYPE_FROM_DND_TYPE (type_name);
 
-  queued_before = tasks_get_next_queued (&iter, NULL, NULL, NULL,
-					 NULL, NULL, NULL);
-
-  for (gint i = 0; data->uris[i] != NULL; i++)
+  data = elektroid_add_tasks_data_new (to_remote ? TASK_TYPE_UPLOAD :
+				       TASK_TYPE_DOWNLOAD, browser->dir,
+				       has_progress_window);
+  if (from_remote == to_remote)
     {
-      if (has_progress_window && !progress_window_is_active ())
+      data->move_browser = browser;
+      data->move_fs_ops = browser->fs_ops;
+      if (BROWSER_IS_SYSTEM (browser))
 	{
-	  goto end;
+	  //Moving inside a system browser takes no time.
+	  data->has_progress_window = FALSE;
+	}
+    }
+
+  for (gint i = 0; uris[i] != NULL; i++)
+    {
+      gchar *src_path = path_filename_from_uri (type, uris[i]);
+      if (!src_path)
+	{
+	  error_print ("Invalid URI “%s”. Skipping...", uris[i]);
+	  continue;
 	}
 
-      enum path_type type = PATH_TYPE_FROM_DND_TYPE (data->type_name);
-      gchar *src_path = path_filename_from_uri (type, data->uris[i]);
-      gchar *name = g_path_get_basename (src_path);
-      gchar *dir = g_path_get_dirname (src_path);
-
-      if (widget == GTK_WIDGET (local_browser.view))
+      if (to_remote && !from_remote &&
+	  remote_browser.fs_ops->options & FS_OPTION_SLOT_STORAGE)
 	{
-	  if (!strcmp (data->type_name, TEXT_URI_LIST_STD))
-	    {
-	      elektroid_dnd_received_browser (dir, name, src_path,
-					      &local_browser);
-	    }
-	  else if (!strcmp (data->type_name, TEXT_URI_LIST_ELEKTROID))
-	    {
-	      elektroid_add_download_task_path (name, dir, local_browser.dir,
-						has_progress_window);
-	    }
+	  elektroid_add_upload_task_slot (data, src_path, i);
 	}
-      else if (widget == GTK_WIDGET (remote_browser.view))
+      else
 	{
-	  if (!strcmp (data->type_name, TEXT_URI_LIST_ELEKTROID))
-	    {
-	      elektroid_dnd_received_browser (dir, name, src_path,
-					      &remote_browser);
-	    }
-	  else if (!strcmp (data->type_name, TEXT_URI_LIST_STD))
-	    {
-	      if (remote_browser.fs_ops->options & FS_OPTION_SLOT_STORAGE)
-		{
-		  elektroid_add_upload_task_slot (name, src_path, i);
-		}
-	      else
-		{
-		  elektroid_add_upload_task_path (name, dir,
-						  remote_browser.dir,
-						  has_progress_window);
-		}
-	    }
+	  g_ptr_array_add (data->names, g_path_get_basename (src_path));
+	  g_ptr_array_add (data->src_dirs, g_path_get_dirname (src_path));
 	}
 
-      g_free (name);
-      g_free (dir);
       g_free (src_path);
     }
 
-end:
-  queued_after = tasks_get_next_queued (&iter, NULL, NULL, NULL,
-					NULL, NULL, NULL);
-  if (!queued_before && queued_after)
-    {
-      g_idle_add (elektroid_run_next, NULL);
-    }
-
-  g_free (data->type_name);
-  g_strfreev (data->uris);
-  g_free (data);
-
-  batch_id++;
+  elektroid_add_tasks_start (data);
 }
 
 static void
 elektroid_exit ()
 {
+  tasks_cancel_all (NULL, NULL);	//No other task must be run.
   tasks_stop_thread ();
 
   progress_window_destroy ();
