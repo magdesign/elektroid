@@ -271,7 +271,7 @@ file_load (const char *path, struct idata *idata,
 	   struct task_control *control)
 {
   FILE *f;
-  gsize size;
+  glong size;
   gint res;
   GByteArray *array;
 
@@ -294,6 +294,14 @@ file_load (const char *path, struct idata *idata,
   size = ftell (f);
   rewind (f);
 
+  //Directories can be opened but report a meaningless size.
+  if (size < 0 || size > G_MAXINT)
+    {
+      error_print ("Invalid size of %s", path);
+      res = -EFBIG;
+      goto end;
+    }
+
   array = g_byte_array_sized_new (size);
   array->len = size;
 
@@ -302,13 +310,13 @@ file_load (const char *path, struct idata *idata,
       gchar *name = g_path_get_basename (path);
       filename_remove_ext (name);
       idata_init (idata, array, name, NULL, NULL);
-      debug_print (1, "%zu B read", size);
+      debug_print (1, "%ld B read", size);
     }
   else
     {
       error_print ("Error while reading from file %s", path);
       g_byte_array_free (array, TRUE);
-      res = -errno;
+      res = -EIO;
     }
 
 end:
@@ -344,7 +352,12 @@ file_save_data (const gchar *path, const guint8 *data, gssize len)
       res = -EIO;
     }
 
-  fclose (file);
+  //As the data is buffered, errors like a full disk might be detected here.
+  if (fclose (file) && !res)
+    {
+      res = -errno;
+      error_print ("Error while writing to file %s", path);
+    }
 
   return res;
 }
