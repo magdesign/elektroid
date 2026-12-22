@@ -187,6 +187,7 @@ system_next_dentry (struct item_iterator *iter, gboolean sample_info)
       else
 	{
 	  error_print ("'%s' is neither file nor directory", full_path);
+	  g_free (full_path);
 	  continue;
 	}
 
@@ -206,6 +207,7 @@ system_next_dentry (struct item_iterator *iter, gboolean sample_info)
 	    {
 	      if (iter->item.type == ITEM_TYPE_FILE && sample_info)
 		{
+		  sample_info_clear (&iter->item.sample_info);
 		  sample_load_sample_info (full_path,
 					   &iter->item.sample_info);
 		}
@@ -213,6 +215,10 @@ system_next_dentry (struct item_iterator *iter, gboolean sample_info)
 	    }
 
 	  g_object_unref (info);
+	}
+      else
+	{
+	  g_error_free (error);
 	}
 
       g_object_unref (file);

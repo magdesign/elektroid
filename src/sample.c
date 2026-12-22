@@ -435,8 +435,8 @@ sample_get_memfile_from_sample (struct idata *sample, struct idata *memfile,
   guint frame_size = FRAME_SIZE (sample_info->channels,
 				 format & SF_FORMAT_SUBMASK);
 
-  content = g_byte_array_sized_new (sample->content->len * frame_size +
-				    HEADERS_SPACE);
+  content = g_byte_array_sized_new (sample_get_actual_frames (sample) *
+				    frame_size + HEADERS_SPACE);
   idata_init (memfile, content, sample->name ? strdup (sample->name) : NULL,
 	      NULL, NULL);
   data.pos = 0;
@@ -590,6 +590,10 @@ sample_set_sample_info (struct sample_info *sample_info, SNDFILE *sndfile,
   struct acid_chunk_data acid_chunk_data;
   gboolean disable_loop = FALSE;
 
+  //Chunks might be shorter than expected.
+  memset (&smpl_chunk_data, 0, sizeof (struct smpl_chunk_data));
+  memset (&acid_chunk_data, 0, sizeof (struct acid_chunk_data));
+
   sample_info_init (sample_info);
 
   sample_info->channels = sf_info->channels;
@@ -712,13 +716,13 @@ sample_set_sample_info (struct sample_info *sample_info, SNDFILE *sndfile,
 
       if (chunk_iter &&
 	  sf_get_chunk_size (chunk_iter, &chunk_info) == SF_ERR_NO_ERROR &&
-	  chunk_info.datalen > 0)
+	  chunk_info.datalen >= CHUNK_SIZE)
 	{
 	  guint8 *raw;
-	  guint32 read;
+	  guint32 read, size, available;
 	  struct list_info_chunk *subchunk;
 
-	  raw = g_malloc (chunk_info.datalen);
+	  raw = g_malloc0 (chunk_info.datalen);
 	  chunk_info.data = raw;
 	  sf_get_chunk_data (chunk_iter, &chunk_info);
 
@@ -729,7 +733,8 @@ sample_set_sample_info (struct sample_info *sample_info, SNDFILE *sndfile,
 	      sample_info->tags = sample_info_tags_new ();
 
 	      read = CHUNK_SIZE;
-	      while (read < chunk_info.datalen)
+	      while (chunk_info.datalen - read >=
+		     sizeof (struct list_info_chunk))
 		{
 		  gchar *k, *v;
 		  subchunk = (struct list_info_chunk *) &raw[read];
@@ -737,12 +742,18 @@ sample_set_sample_info (struct sample_info *sample_info, SNDFILE *sndfile,
 		  k = g_malloc (CHUNK_SIZE + 1);
 		  memcpy (k, subchunk->chunk, CHUNK_SIZE);
 		  k[CHUNK_SIZE] = 0;
-		  v = g_strdup (subchunk->data);
+		  //The size can not be trusted.
+		  available = chunk_info.datalen - read -
+		    sizeof (struct list_info_chunk);
+		  size = GUINT32_FROM_LE (subchunk->size);
+		  size = MIN (size, available);
+		  v = g_strndup (subchunk->data, size);
 		  debug_print (3, "Found tag '%s' with '%s' value", k, v);
 		  g_hash_table_insert (sample_info->tags, k, v);
 
-		  read += sizeof (struct list_info_chunk) +
-		    GUINT32_FROM_LE (subchunk->size);
+		  //Subchunks are aligned to 2 bytes.
+		  size += size < available ? size & 1 : 0;
+		  read += sizeof (struct list_info_chunk) + size;
 		}
 	    }
 
@@ -771,10 +782,12 @@ sample_load_libsndfile_sample_info (const gchar *path,
       return -errno;
     }
 
+  memset (&sf_info, 0, sizeof (SF_INFO));
   sndfile = sf_open_virtual (&FILE_IO, SFM_READ, &sf_info, file);
   if (sndfile)
     {
       sample_set_sample_info (sample_info, sndfile, &sf_info, TRUE);
+      sf_close (sndfile);
       err = 0;
     }
   else
@@ -833,18 +846,15 @@ sample_load_microfreak_sample_info (const gchar *path,
   control.callback = NULL;
 
   err = sample_load_microfreak (path, &aux, &control);
-  if (err)
+  if (!err)
     {
-      return err;
+      sample_info_copy (sample_info, aux.info);
+      idata_clear (&aux);
     }
-
-  sample_info_copy (sample_info, aux.info);
-
-  idata_clear (&aux);
 
   controllable_clear (&control.controllable);
 
-  return 0;
+  return err;
 }
 
 static gboolean
@@ -919,7 +929,7 @@ sample_load_libsndfile (void *data, SF_VIRTUAL_IO *sf_virtual_io,
 
   debug_print (1, "Loading sample...");
 
-  sf_info.format = 0;
+  memset (&sf_info, 0, sizeof (SF_INFO));
   sndfile = sf_open_virtual (sf_virtual_io, SFM_READ, &sf_info, data);
   if (!sndfile)
     {
@@ -1075,6 +1085,14 @@ sample_load_libsndfile (void *data, SF_VIRTUAL_IO *sf_virtual_io,
 				       LOAD_BUFFER_LEN);
 	    }
 	}
+
+      if (frames <= 0)
+	{
+	  //The file has less frames than what the header says.
+	  error_print ("Unexpected end of file");
+	  break;
+	}
+
       read_frames += frames;
 
       if (sample_info->channels == sample_info_src->channels)
@@ -1228,7 +1246,7 @@ cleanup:
 
   if (!sample)
     {
-      g_free (sample_info);
+      sample_info_free (sample_info);
       return err;
     }
 
@@ -1236,10 +1254,13 @@ cleanup:
     {
       g_mutex_lock (&control->controllable.mutex);
     }
-  if (!active || !sample_info->frames || err)
+  if (!active || !sample_info->frames || !actual_frames || err)
     {
       idata_clear (idata);
-      g_mutex_unlock (&control->controllable.mutex);
+      if (control)
+	{
+	  g_mutex_unlock (&control->controllable.mutex);
+	}
       return -1;
     }
   // This fixes the estimation above.

@@ -24,6 +24,7 @@ void
 item_iterator_init (struct item_iterator *iter, const gchar *dir, void *data,
 		    iterator_next next, iterator_free free)
 {
+  memset (&iter->item, 0, sizeof (struct item));
   iter->dir = strdup (dir);
   iter->data = data;
   iter->next = next;
