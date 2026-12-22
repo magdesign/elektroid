@@ -795,16 +795,15 @@ backend_get_devices ()
   guint id;
   GSList *c;
   GArray *devices;
-  struct backend_device *backend_device;
+  struct backend_device backend_device;
 
   devices = g_array_new (FALSE, FALSE, sizeof (struct backend_device));
 
   // System device
-  backend_device = g_malloc (sizeof (struct backend_device));
-  backend_device->type = BE_TYPE_SYSTEM;
-  snprintf (backend_device->id, LABEL_MAX, "%s", BE_SYSTEM_ID);
-  snprintf (backend_device->name, LABEL_MAX, "%s", g_get_host_name ());
-  g_array_append_vals (devices, backend_device, 1);
+  backend_device.type = BE_TYPE_SYSTEM;
+  snprintf (backend_device.id, LABEL_MAX, "%s", BE_SYSTEM_ID);
+  snprintf (backend_device.name, LABEL_MAX, "%s", g_get_host_name ());
+  g_array_append_val (devices, backend_device);
 
   // Actually present devices
   backend_fill_devices_array (devices);
@@ -817,12 +816,11 @@ backend_get_devices ()
       struct connector *connector = c->data;
       if (connector->type == CONNECTOR_TYPE_NO_MIDI)
 	{
-	  backend_device = g_malloc (sizeof (struct backend_device));
-	  backend_device->type = BE_TYPE_NO_MIDI;
-	  snprintf (backend_device->id, LABEL_MAX, "%s", connector->name);
-	  snprintf (backend_device->name, LABEL_MAX, "%s",
+	  backend_device.type = BE_TYPE_NO_MIDI;
+	  snprintf (backend_device.id, LABEL_MAX, "%s", connector->name);
+	  snprintf (backend_device.name, LABEL_MAX, "%s",
 		    connector->device_name);
-	  g_array_append_vals (devices, backend_device, 1);
+	  g_array_append_val (devices, backend_device);
 	  id++;
 	}
       c = c->next;

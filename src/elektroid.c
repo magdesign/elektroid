@@ -301,9 +301,9 @@ elektroid_load_devices (gboolean auto_select)
 	}
     }
 
+  device_index = auto_select && devices->len == 1 ? 0 : -1;
   g_array_free (devices, TRUE);
 
-  device_index = auto_select && devices->len == 1 ? 0 : -1;
   debug_print (1, "Selecting device %d...", device_index);
   gtk_combo_box_set_active (GTK_COMBO_BOX (devices_combo), device_index);
   if (device_index == -1)
