@@ -110,6 +110,44 @@ sudo make install
 
 To uninstall it, run `sudo make uninstall` from the same directory.
 
+### Fedora Silverblue installation
+
+In Fedora Silverblue and the other atomic editions, the system is read-only. Because of this, Elektroid is built in a toolbox and installed in the home directory.
+
+Create the toolbox and enter it.
+
+```
+toolbox create elektroid-build
+toolbox enter elektroid-build
+```
+
+Inside the toolbox, build and install Elektroid.
+
+```
+sudo dnf install git autoconf libtool alsa-lib-devel zlib-devel libzip-devel gtk3-devel libsndfile-devel gettext-devel libsamplerate-devel pulseaudio-libs-devel json-glib-devel rubberband-devel
+git clone https://github.com/dagargo/elektroid.git
+cd elektroid
+autoreconf --install
+./configure --prefix=$HOME/.local
+make
+make install
+exit
+```
+
+Outside the toolbox, check that the system has all the needed libraries.
+
+```
+ldd ~/.local/bin/elektroid | grep "not found"
+```
+
+If nothing is printed, Elektroid can be started from the applications menu. Otherwise, install the missing libraries and reboot. For instance, `librubberband.so.3` is in the package `rubberband-libs`.
+
+```
+sudo rpm-ostree install rubberband-libs
+```
+
+To uninstall Elektroid, run `make uninstall` from the same directory inside the toolbox.
+
 ### macOS installation
 
 After running `make`, you can create a macOS app bundle with this. `librsvg` is required.
