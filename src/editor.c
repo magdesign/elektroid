@@ -2313,6 +2313,8 @@ editor_split_runner (gpointer user_data)
 
 	  if (*has_progress_window && !progress_window_is_active ())
 	    {
+	      g_mutex_unlock (&mutex);
+	      g_mutex_unlock (&audio.control.controllable.mutex);
 	      goto cleanup;
 	    }
 
@@ -2378,6 +2380,7 @@ cleanup:
   for (guint c = 0; c < channels; c++)
     {
       idata_clear (idata);
+      idata++;
     }
 
   controllable_clear (&control.controllable);
