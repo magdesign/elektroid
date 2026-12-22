@@ -75,6 +75,7 @@ struct browser
   GtkWidget *search_button;
   GtkWidget *search_entry;
   GtkEntry *dir_entry;
+  gboolean dir_editing;		//The user is typing a path in dir_entry.
   const gchar *pref_key_dir;
   gchar *dir;
   GtkPopover *popover;

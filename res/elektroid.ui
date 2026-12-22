@@ -1980,7 +1980,6 @@ along with Elektroid.  If not, see <http://www.gnu.org/licenses/>.
                                     <property name="visible">True</property>
                                     <property name="can-focus">True</property>
                                     <property name="hexpand">True</property>
-                                    <property name="editable">False</property>
                                   </object>
                                   <packing>
                                     <property name="expand">False</property>
@@ -2444,7 +2443,6 @@ along with Elektroid.  If not, see <http://www.gnu.org/licenses/>.
                                     <property name="visible">True</property>
                                     <property name="can-focus">True</property>
                                     <property name="hexpand">True</property>
-                                    <property name="editable">False</property>
                                   </object>
                                   <packing>
                                     <property name="expand">False</property>

@@ -437,15 +437,26 @@ browser_clear_selection (struct browser *browser)
 }
 
 static void
+browser_reset_dir_entry (struct browser *browser)
+{
+  gtk_entry_set_text (browser->dir_entry, browser->dir ? browser->dir : "");
+  browser->dir_editing = FALSE;
+}
+
+static void
 browser_clear (struct browser *browser)
 {
   GtkListStore *list_store =
     GTK_LIST_STORE (gtk_tree_view_get_model (browser->view));
   GtkTreeSelection *selection =
     gtk_tree_view_get_selection (GTK_TREE_VIEW (browser->view));
-  GtkEntryBuffer *buf = gtk_entry_get_buffer (GTK_ENTRY (browser->dir_entry));
 
-  gtk_entry_buffer_set_text (buf, browser->dir ? browser->dir : "", -1);
+  //A reload must not discard what the user is typing.
+  if (!browser->dir_editing)
+    {
+      browser_reset_dir_entry (browser);
+    }
+
   g_signal_handlers_block_by_func (selection,
 				   G_CALLBACK (browser_selection_changed),
 				   browser);
@@ -768,6 +779,171 @@ browser_item_activated (GtkTreeView *view, GtkTreePath *path,
       browser->dir = new_dir;
       browser_save_preferences_dir (browser);
       browser_close_search (NULL, browser);	//This triggers a refresh
+    }
+}
+
+//Returns the absolute path to the directory or NULL if there is nothing to open.
+//Paths might have been pasted from a terminal or a file manager.
+
+static gchar *
+browser_get_dir_from_text (struct browser *browser, const gchar *text)
+{
+  gint len;
+  gchar *dir, *aux;
+  enum path_type type = backend_get_path_type (browser->backend);
+
+  dir = g_strstrip (g_strdup (text));
+
+  len = strlen (dir);
+  if (len > 1 && (*dir == '\'' || *dir == '"') && dir[len - 1] == *dir)
+    {
+      aux = g_strndup (&dir[1], len - 2);
+      g_free (dir);
+      dir = aux;
+    }
+
+  if (!*dir)
+    {
+      g_free (dir);
+      return NULL;
+    }
+
+  if (type != PATH_SYSTEM)
+    {
+      aux = path_chain (type, *dir == '/' ? "/" : browser->dir, dir);
+      g_free (dir);
+      len = strlen (aux);
+      while (len > 1 && aux[len - 1] == '/')
+	{
+	  len--;
+	  aux[len] = 0;
+	}
+      return aux;
+    }
+
+  if (g_str_has_prefix (dir, "file://"))
+    {
+      aux = g_filename_from_uri (dir, NULL, NULL);
+      if (aux)
+	{
+	  g_free (dir);
+	  dir = aux;
+	}
+    }
+  else if (*dir == '~' && (!dir[1] || G_IS_DIR_SEPARATOR (dir[1])))
+    {
+      aux = path_chain (type, g_get_home_dir (), &dir[1]);
+      g_free (dir);
+      dir = aux;
+    }
+
+  aux = g_canonicalize_filename (dir, browser->dir);
+  g_free (dir);
+  dir = aux;
+
+  //If it is a file, its directory is used.
+  if (g_file_test (dir, G_FILE_TEST_IS_REGULAR))
+    {
+      aux = g_path_get_dirname (dir);
+      g_free (dir);
+      dir = aux;
+    }
+
+  return dir;
+}
+
+static void
+browser_dir_entry_activated (GtkEntry *entry, gpointer data)
+{
+  gint err;
+  gchar *dir;
+  struct item_iterator iter;
+  struct browser *browser = data;
+
+  if (!browser->fs_ops || !browser->fs_ops->readdir || !browser->dir)
+    {
+      return;
+    }
+
+  dir = browser_get_dir_from_text (browser, gtk_entry_get_text (entry));
+  if (!dir)
+    {
+      browser_reset_dir_entry (browser);
+      return;
+    }
+
+  browser_cancel (browser);	//The browser thread uses the directory.
+
+  //The device might have been lost while waiting.
+  if (!browser->fs_ops || !browser->dir)
+    {
+      g_free (dir);
+      return;
+    }
+
+  err = browser->fs_ops->readdir (browser->backend, &iter, dir, NULL);
+  if (err)
+    {
+      elektroid_show_error_msg (_("Error while opening “%s”: %s."), dir,
+				g_strerror (-err));
+      g_free (dir);
+      browser->dir_editing = TRUE;	//Let the user fix the path.
+    }
+  else
+    {
+      item_iterator_free (&iter);
+      g_free (browser->dir);
+      browser->dir = dir;
+      browser_save_preferences_dir (browser);
+      browser_reset_dir_entry (browser);
+    }
+
+  browser_close_search (NULL, browser);	//This triggers a refresh
+}
+
+static void
+browser_dir_entry_changed (GtkEditable *editable, gpointer data)
+{
+  struct browser *browser = data;
+  browser->dir_editing = TRUE;
+}
+
+static gboolean
+browser_dir_entry_button_press (GtkWidget *widget, GdkEventButton *event,
+				gpointer data)
+{
+  struct browser *browser = data;
+  browser->dir_editing = TRUE;
+  return FALSE;
+}
+
+static gboolean
+browser_dir_entry_key_press (GtkWidget *widget, GdkEventKey *event,
+			     gpointer data)
+{
+  struct browser *browser = data;
+
+  if (event->keyval == GDK_KEY_Escape)
+    {
+      browser_reset_dir_entry (browser);
+      gtk_widget_grab_focus (GTK_WIDGET (browser->view));
+      return TRUE;
+    }
+
+  return FALSE;
+}
+
+//The focus of the window does not change when showing the context menu of the
+//entry, which is needed to paste.
+
+static void
+browser_window_set_focus (GtkWindow *window, GtkWidget *widget, gpointer data)
+{
+  struct browser *browser = data;
+  if (browser->dir_editing && widget
+      && widget != GTK_WIDGET (browser->dir_entry))
+    {
+      browser_reset_dir_entry (browser);
     }
 }
 
@@ -1106,7 +1282,7 @@ browser_load_dir_runner_update_ui (gpointer data)
     }
   gtk_tree_view_columns_autosize (browser->view);
 
-  if (!browser->search_mode)
+  if (!browser->search_mode && !browser->dir_editing)
     {
       gtk_widget_grab_focus (GTK_WIDGET (browser->view));
     }
@@ -1141,7 +1317,10 @@ browser_load_dir_runner_update_ui (gpointer data)
 					    0, 0);
 	      gtk_tree_path_free (first);
 	    }
-	  gtk_widget_grab_focus (GTK_WIDGET (browser->view));
+	  if (!browser->dir_editing)
+	    {
+	      gtk_widget_grab_focus (GTK_WIDGET (browser->view));
+	    }
 	}
 
       //If audio.path is empty is a recording buffer.
@@ -1960,6 +2139,12 @@ browser_key_press (GtkWidget *widget, GdkEventKey *event, gpointer data)
 	}
       return TRUE;
     }
+  else if (event->state & GDK_CONTROL_MASK && event->keyval == GDK_KEY_l)
+    {
+      gtk_widget_grab_focus (GTK_WIDGET (browser->dir_entry));	//This selects the text.
+      browser->dir_editing = TRUE;
+      return TRUE;
+    }
   else if (event->state & GDK_CONTROL_MASK && event->keyval == GDK_KEY_r)
     {
       browser_load_dir (browser);
@@ -2674,6 +2859,16 @@ browser_init (struct browser *browser)
 		    browser);
   g_signal_connect (browser->view, "row-activated",
 		    G_CALLBACK (browser_item_activated), browser);
+  g_signal_connect (browser->dir_entry, "activate",
+		    G_CALLBACK (browser_dir_entry_activated), browser);
+  g_signal_connect (browser->dir_entry, "changed",
+		    G_CALLBACK (browser_dir_entry_changed), browser);
+  g_signal_connect (browser->dir_entry, "button-press-event",
+		    G_CALLBACK (browser_dir_entry_button_press), browser);
+  g_signal_connect (browser->dir_entry, "key-press-event",
+		    G_CALLBACK (browser_dir_entry_key_press), browser);
+  g_signal_connect (main_window, "set-focus",
+		    G_CALLBACK (browser_window_set_focus), browser);
   g_signal_connect (browser->up_button, "clicked",
 		    G_CALLBACK (browser_go_up), browser);
   g_signal_connect (browser->add_dir_button, "clicked",
