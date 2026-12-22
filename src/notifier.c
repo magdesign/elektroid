@@ -26,7 +26,12 @@ static gboolean
 notifier_reset (gpointer data)
 {
   struct browser *browser = data;
+  if (!browser->fs_ops)
+    {
+      return FALSE;
+    }
   browser_cancel (browser);
+  g_free (browser->dir);
   browser->dir = get_system_startup_path (NULL);
   browser_load_dir (browser);
   return FALSE;
@@ -40,7 +45,12 @@ notifier_changed (GFileMonitor *self, GFile *file, GFile *other_file,
   struct browser *browser = notifier->browser;
   gchar *path_dir = g_file_get_path (notifier->dir);
   gchar *path_file = g_file_get_path (file);
-  gboolean itself = strcmp (path_dir, path_file) == 0;
+  gboolean itself = g_strcmp0 (path_dir, path_file) == 0;
+
+  if (!browser->fs_ops)
+    {
+      goto end;
+    }
 
   debug_print (2, "Processing notifier change (itself =?= %d)...", itself);
 
@@ -68,6 +78,7 @@ notifier_changed (GFileMonitor *self, GFile *file, GFile *other_file,
 	}
     }
 
+end:
   g_free (path_dir);
   g_free (path_file);
 }
@@ -77,6 +88,7 @@ notifier_init (struct notifier **notifier, struct browser *browser)
 {
   struct notifier *n = g_malloc (sizeof (struct notifier));
   n->monitor = NULL;
+  n->dir = NULL;
   n->browser = browser;
   *notifier = n;
 }
@@ -84,11 +96,23 @@ notifier_init (struct notifier **notifier, struct browser *browser)
 void
 notifier_update_dir (struct notifier *notifier, gboolean active)
 {
-  debug_print (1, "Changing %s browser path to '%s'...",
-	       notifier->browser->name, notifier->browser->dir);
+  gboolean monitor = active && notifier->browser->dir;
 
   if (notifier->monitor)
     {
+      if (monitor)
+	{
+	  gchar *path = g_file_get_path (notifier->dir);
+	  gboolean same = !g_strcmp0 (path, notifier->browser->dir);
+	  g_free (path);
+	  if (same)
+	    {
+	      //Creating the monitor again would drop the pending events.
+	      return;
+	    }
+	}
+
+      g_signal_handlers_disconnect_by_data (notifier->monitor, notifier);
       g_object_unref (notifier->monitor);
       g_object_unref (notifier->dir);
 
@@ -96,12 +120,23 @@ notifier_update_dir (struct notifier *notifier, gboolean active)
       notifier->dir = NULL;
     }
 
-  if (active && strcmp (notifier->browser->dir, TOPMOST_DIR_WINDOWS))
+  debug_print (1, "Changing %s browser path to '%s'...",
+	       notifier->browser->name,
+	       notifier->browser->dir ? notifier->browser->dir : "");
+
+  if (monitor && strcmp (notifier->browser->dir, TOPMOST_DIR_WINDOWS))
     {
       notifier->dir = g_file_new_for_path (notifier->browser->dir);
       notifier->monitor = g_file_monitor_directory (notifier->dir,
 						    G_FILE_MONITOR_NONE,
 						    NULL, NULL);
+      if (!notifier->monitor)
+	{
+	  error_print ("Error while monitoring '%s'", notifier->browser->dir);
+	  g_object_unref (notifier->dir);
+	  notifier->dir = NULL;
+	  return;
+	}
       g_file_monitor_set_rate_limit (notifier->monitor,
 				     NOTIFIER_RATE_LIMIT_MS);
       g_signal_connect (notifier->monitor, "changed",

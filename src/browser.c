@@ -456,11 +456,21 @@ browser_clear (struct browser *browser)
 				     browser);
 }
 
+//The cache is also used from the browser thread.
+
+static void
+browser_clear_folder_size_cache (struct browser *browser)
+{
+  g_mutex_lock (&browser->mutex);
+  g_hash_table_remove_all (browser->folder_size_cache);
+  g_mutex_unlock (&browser->mutex);
+}
+
 void
 browser_refresh (GtkWidget *object, gpointer data)
 {
   struct browser *browser = data;
-  g_hash_table_remove_all (browser->folder_size_cache);
+  browser_clear_folder_size_cache (browser);
   browser_load_dir (browser);
 }
 
@@ -778,6 +788,7 @@ browser_item_activated (GtkTreeView *view, GtkTreePath *path,
     {
       enum path_type type = backend_get_path_type (browser->backend);
       gchar *new_dir = path_chain (type, browser->dir, item.name);
+      browser_cancel (browser);	//The browser thread uses the directory.
       g_free (browser->dir);
       browser->dir = new_dir;
       browser_save_preferences_dir (browser);
@@ -1111,7 +1122,6 @@ browser_load_dir_runner_update_ui (gpointer data)
   struct browser *browser = data;
   GtkTreeSelection *selection =
     gtk_tree_view_get_selection (GTK_TREE_VIEW (browser->view));
-  gboolean active = BROWSER_IS_SYSTEM (browser);
 
   browser_wait (browser);
 
@@ -1124,7 +1134,6 @@ browser_load_dir_runner_update_ui (gpointer data)
   if (!browser->search_mode)
     {
       gtk_widget_grab_focus (GTK_WIDGET (browser->view));
-      notifier_update_dir (browser->notifier, active);
     }
 
   //Unlock browser
@@ -1364,10 +1373,16 @@ browser_dir_set_item_dir_size (struct browser *browser,
       child_dir = path_chain (type, browser->dir, item->name);
     }
 
+  g_mutex_lock (&browser->mutex);
   cached = g_hash_table_lookup (browser->folder_size_cache, child_dir);
   if (cached)
     {
       item->size = *cached;
+    }
+  g_mutex_unlock (&browser->mutex);
+
+  if (cached)
+    {
       g_free (child_dir);
     }
   else
@@ -1375,7 +1390,9 @@ browser_dir_set_item_dir_size (struct browser *browser,
       item->size = browser_sum_dir_size (browser, child_dir, exts);
       gint64 *size_val = g_new (gint64, 1);
       *size_val = item->size;
+      g_mutex_lock (&browser->mutex);
       g_hash_table_insert (browser->folder_size_cache, child_dir, size_val);
+      g_mutex_unlock (&browser->mutex);
     }
 }
 
@@ -1580,7 +1597,17 @@ browser_load_dir (gpointer data)
 
   if (!browser->fs_ops || !browser->fs_ops->readdir)
     {
+      g_mutex_lock (&browser->mutex);
+      browser->loading = FALSE;
+      g_mutex_unlock (&browser->mutex);
       return FALSE;
+    }
+
+  if (!browser->search_mode)
+    {
+      //This needs to be done before reading the directory. Otherwise, changes
+      //happening while reading would be missed.
+      notifier_update_dir (browser->notifier, BROWSER_IS_SYSTEM (browser));
     }
 
   browser->thread = g_thread_new ("browser_thread", browser_load_dir_runner,
@@ -2452,7 +2479,8 @@ browser_reset (struct browser *browser)
   browser->dir = NULL;
   browser->pending_req = 0;
   browser_clear (browser);
-  g_hash_table_remove_all (browser->folder_size_cache);
+  browser_clear_folder_size_cache (browser);
+  notifier_update_dir (browser->notifier, FALSE);
 }
 
 static void
@@ -2587,6 +2615,7 @@ browser_search_changed (GtkSearchEntry *entry, gpointer data)
   gchar **w = words;
   const gchar *param;
 
+  g_slist_free_full (browser->search_options.tokens, g_free);
   browser->search_options.tokens = NULL;
   browser->search_options.tempo = SEARCH_PARAM_UNSET;
   browser->search_options.note = SEARCH_PARAM_UNSET;
