@@ -527,7 +527,17 @@ elektroid_delete_file (struct browser *browser, gchar *dir, struct item *item,
 
   debug_print (1, "Deleting %s...", path);
 
-  if (item->type == ITEM_TYPE_FILE)
+  if (type == PATH_SYSTEM && g_file_test (path, G_FILE_TEST_IS_SYMLINK))
+    {
+      //Links must be removed without following them. Otherwise, the contents of the linked directory would be deleted.
+      err = browser->fs_ops->delete (browser->backend, path);
+      if (err)
+	{
+	  error_print ("Error while deleting “%s”: %s.", path,
+		       g_strerror (-err));
+	}
+    }
+  else if (item->type == ITEM_TYPE_FILE)
     {
       gchar *filename = item_get_filename (item, browser->fs_ops->options);
       gchar *id_path = path_chain (type, dir, filename);

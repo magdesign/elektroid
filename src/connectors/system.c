@@ -118,7 +118,9 @@ system_delete (struct backend *backend, const gchar *path)
   GDir *dir;
   gchar *new_path;
 
-  if ((dir = g_dir_open (path, 0, NULL)))
+  //Links must not be followed.
+  if (!g_file_test (path, G_FILE_TEST_IS_SYMLINK)
+      && (dir = g_dir_open (path, 0, NULL)))
     {
       debug_print (1, "Deleting local %s dir...", path);
 
@@ -132,12 +134,12 @@ system_delete (struct backend *backend, const gchar *path)
 
       g_dir_close (dir);
 
-      return rmdir (path);
+      return rmdir (path) ? -errno : 0;
     }
   else
     {
       debug_print (1, "Deleting local %s file...", path);
-      return g_unlink (path);
+      return g_unlink (path) ? -errno : 0;
     }
 }
 
@@ -145,7 +147,7 @@ gint
 system_rename (struct backend *backend, const gchar *old, const gchar *new)
 {
   debug_print (1, "Renaming locally from %s to %s...", old, new);
-  return rename (old, new);
+  return rename (old, new) ? -errno : 0;
 }
 
 static void
