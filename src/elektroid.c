@@ -376,35 +376,24 @@ elektroid_update_backend_status ()
 	}
 
       statfss_str = g_string_free (statfss, FALSE);
-      status = g_malloc (LABEL_MAX);
 
       if (strlen (BACKEND->name))
 	{
-	  snprintf (status, LABEL_MAX, "%s", BACKEND->name);
+	  GString *str = g_string_new (BACKEND->name);
 	  if (*BACKEND->version)
 	    {
-	      strncat (status, " ", LABEL_MAX - sizeof (status) - 2);
-	      strncat (status, BACKEND->version,
-		       LABEL_MAX - sizeof (status) -
-		       strlen (BACKEND->version) - 1);
+	      g_string_append_printf (str, " %s", BACKEND->version);
 	    }
 	  if (*BACKEND->description)
 	    {
-	      strncat (status, " (", LABEL_MAX - sizeof (status) - 3);
-	      strncat (status, BACKEND->description,
-		       LABEL_MAX - sizeof (status) -
-		       strlen (BACKEND->description) - 1);
-	      strncat (status, ")", LABEL_MAX - sizeof (status) - 2);
+	      g_string_append_printf (str, " (%s)", BACKEND->description);
 	    }
-	  if (statfss_str)
-	    {
-	      strncat (status, statfss_str,
-		       sizeof (status) - strlen (statfss_str) - 1);
-	    }
+	  g_string_append (str, statfss_str);
+	  status = g_string_free (str, FALSE);
 	}
       else
 	{
-	  status[0] = 0;
+	  status = g_strdup ("");
 	}
       gtk_label_set_text (backend_status_label, status);
       g_free (status);

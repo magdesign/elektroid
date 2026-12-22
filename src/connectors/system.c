@@ -914,7 +914,7 @@ system_get_storage_stats (struct backend *backend, guint8 type,
 
   if ((err = stat (path, &s1)) < 0)
     {
-      return err;
+      return -errno;
     }
 
   f = setmntent ("/proc/mounts", "r");
@@ -932,12 +932,17 @@ system_get_storage_stats (struct backend *backend, guint8 type,
 	    }
 	}
     }
+  //There might be no match (e.g. Btrfs subvolumes or containers).
+  snprintf (statfs->name, LABEL_MAX, "%s", me ? me->mnt_fsname : path);
   endmntent (f);
 
   err = statvfs (path, &svfs);
-  if (!err)
+  if (err)
     {
-      snprintf (statfs->name, LABEL_MAX, "%s", me->mnt_fsname);
+      err = -errno;
+    }
+  else
+    {
       statfs->bfree = svfs.f_bavail * svfs.f_frsize;
       statfs->bsize = svfs.f_blocks * svfs.f_frsize;
     }
