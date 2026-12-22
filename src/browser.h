@@ -113,6 +113,13 @@ struct browser
   GtkWidget *popover_actions_separator;
   GtkWidget *popover_rename_button;
   GtkWidget *popover_delete_button;
+  //Actions available when only a panel is visible
+  GtkWidget *actions_box;
+  GtkWidget *select_button;
+  GtkWidget *transfer_button;
+  GtkWidget *actions_button;
+  GtkGesture *long_press_gesture;
+  GtkGesture *select_gesture;
   GtkTreeViewColumn *tree_view_name_column;
   GtkTreeViewColumn *tree_view_info_column;
   GtkTreeViewColumn *tree_view_sample_frames_column;
@@ -159,6 +166,11 @@ void browser_cancel (struct browser *browser);
 gboolean browser_no_progress_needed (struct browser *browser);
 
 void browser_init_all (GtkBuilder *);
+
+// In the narrow mode, only a browser is visible. Then, there are buttons for
+// the actions as nothing can be dragged to the other browser.
+// If few_columns is set, only the main columns are shown.
+void browser_set_layout (gboolean narrow, gboolean few_columns);
 
 void browser_destroy_all ();
 

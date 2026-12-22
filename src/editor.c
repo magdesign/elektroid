@@ -24,6 +24,7 @@
 #include "audio.h"
 #include "connectors/system.h"
 #include "editor.h"
+#include "layout.h"
 #include "elektroid.h"
 #include "name_window.h"
 #include "preferences.h"
@@ -95,6 +96,7 @@ extern GtkWindow *main_window;
 
 static GThread *thread;
 static GtkWidget *editor_box;
+static GtkGesture *long_press_gesture;
 static GtkWidget *waveform_scrolled_window;
 static GtkWidget *waveform;
 static GtkWidget *play_button;
@@ -1607,6 +1609,28 @@ editor_show_popover_at (guint x, guint y, gboolean cursor_on_sel)
   gtk_popover_popup (GTK_POPOVER (popover_menu));
 }
 
+static void
+editor_long_pressed (GtkGestureLongPress *gesture, gdouble x, gdouble y,
+		     gpointer data)
+{
+  gboolean cursor_on_sel;
+  guint cursor_frame;
+
+  //If the finger has been moved, a selection is being made.
+  gtk_gesture_set_state (GTK_GESTURE (gesture), GTK_EVENT_SEQUENCE_CLAIMED);
+
+  g_mutex_lock (&audio.control.controllable.mutex);
+  if (sample_load_completed (&audio.sample, NULL) && audio.sample.info)
+    {
+      operation = EDITOR_OP_NONE;
+      editor_get_frame_at_position (x, &cursor_frame, NULL);
+      cursor_on_sel = AUDIO_SEL_LEN > 0 && cursor_frame >= audio.sel_start &&
+	cursor_frame < audio.sel_end;
+      editor_show_popover_at (x, y, cursor_on_sel);
+    }
+  g_mutex_unlock (&audio.control.controllable.mutex);
+}
+
 static gboolean
 editor_button_press (GtkWidget *widget, GdkEventButton *event, gpointer data)
 {
@@ -2602,7 +2626,7 @@ editor_waveform_size_allocate (GtkWidget *self, GtkAllocation *allocation,
 void
 editor_set_visible (gboolean visible)
 {
-  gtk_widget_set_visible (editor_box, visible);
+  layout_set_editor_enabled (visible);
   editor_set_audio_mono_mix ();
 }
 
@@ -2717,6 +2741,12 @@ editor_init (GtkBuilder *builder)
   g_signal_connect (waveform_scrolled_window, "size-allocate",
 		    G_CALLBACK (editor_scrolled_window_size_allocate), NULL);
   gtk_widget_add_events (waveform, GDK_BUTTON_PRESS_MASK);
+  long_press_gesture = gtk_gesture_long_press_new (waveform);
+  gtk_gesture_single_set_touch_only (GTK_GESTURE_SINGLE (long_press_gesture),
+				     TRUE);
+  g_signal_connect (long_press_gesture, "pressed",
+		    G_CALLBACK (editor_long_pressed), NULL);
+
   g_signal_connect (waveform, "button-press-event",
 		    G_CALLBACK (editor_button_press), NULL);
   gtk_widget_add_events (waveform, GDK_BUTTON_RELEASE_MASK);
@@ -2783,6 +2813,7 @@ editor_destroy ()
 
   editor_stop_clicked (NULL, NULL);
   editor_stop_load_thread ();
+  g_clear_object (&long_press_gesture);
 
   audio_destroy ();
   if (wait)

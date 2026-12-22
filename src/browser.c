@@ -61,6 +61,9 @@ enum
   TARGET_STRING,
 };
 
+static gboolean narrow_mode;
+static gboolean few_columns_mode;
+
 static const GtkTargetEntry TARGET_ENTRIES_LOCAL_DST[] = {
   {TEXT_URI_LIST_STD, 0, TARGET_STRING},
   {TEXT_URI_LIST_ELEKTROID, GTK_TARGET_SAME_APP | GTK_TARGET_OTHER_WIDGET,
@@ -415,9 +418,36 @@ browser_set_popup_sensitivity (struct browser *browser)
 }
 
 static void
+browser_update_transfer_button (struct browser *browser)
+{
+  gboolean avail;
+  gint count = browser_get_selected_items_count (browser);
+
+  if (browser == &local_browser)
+    {
+      avail = remote_browser.fs_ops && remote_browser.fs_ops->upload &&
+	!(remote_browser.fs_ops->options & FS_OPTION_SLOT_STORAGE);
+    }
+  else
+    {
+      avail = remote_browser.fs_ops && remote_browser.fs_ops->download;
+    }
+
+  gtk_widget_set_sensitive (browser->transfer_button, avail && count > 0);
+}
+
+static gboolean
+browser_is_selecting (struct browser *browser)
+{
+  return narrow_mode &&
+    gtk_toggle_button_get_active (GTK_TOGGLE_BUTTON (browser->select_button));
+}
+
+static void
 browser_selection_changed (GtkTreeSelection *selection, gpointer data)
 {
   struct browser *browser = data;
+  browser_update_transfer_button (browser);
   browser_check_selection (browser);
 }
 
@@ -1837,6 +1867,8 @@ browser_update_fs_options (struct browser *browser)
   browser_update_fs_sorting_options (browser);
   browser->set_columns_visibility ();
   browser->set_popup_buttons_visibility ();
+  browser_update_transfer_button (&local_browser);
+  browser_update_transfer_button (&remote_browser);
 }
 
 static void
@@ -1987,6 +2019,124 @@ browser_selection_function_false (GtkTreeSelection *selection,
   return FALSE;
 }
 
+//The coordinates are relative to the widget.
+
+static void
+browser_show_popover_at (struct browser *browser, gint x, gint y)
+{
+  GdkRectangle r;
+  browser_set_popup_sensitivity (browser);
+  r.x = x;
+  r.y = y;
+  r.width = 1;
+  r.height = 1;
+  gtk_popover_set_pointing_to (GTK_POPOVER (browser->popover), &r);
+  gtk_popover_popup (GTK_POPOVER (browser->popover));
+}
+
+//When selecting several items, the tree view must not change the selection.
+
+static void
+browser_select_toggled (GtkToggleButton *button, gpointer data)
+{
+  struct browser *browser = data;
+  GtkTreeSelection *selection = gtk_tree_view_get_selection (browser->view);
+  gtk_tree_selection_set_select_function (selection,
+					  browser_is_selecting (browser) ?
+					  browser_selection_function_false :
+					  browser_selection_function_true,
+					  NULL, NULL);
+}
+
+static void
+browser_long_pressed (GtkGestureLongPress *gesture, gdouble x, gdouble y,
+		      gpointer data)
+{
+  gint wx, wy, bx, by;
+  GtkTreePath *path;
+  struct browser *browser = data;
+  GtkTreeSelection *selection = gtk_tree_view_get_selection (browser->view);
+
+  if (!gtk_widget_is_sensitive (GTK_WIDGET (browser->view)) ||
+      !gtk_widget_translate_coordinates (browser->list_stack,
+					 GTK_WIDGET (browser->view), x, y,
+					 &wx, &wy))
+    {
+      return;
+    }
+
+  gtk_gesture_set_state (GTK_GESTURE (gesture), GTK_EVENT_SEQUENCE_CLAIMED);
+
+  gtk_tree_selection_set_select_function (selection,
+					  browser_selection_function_true,
+					  NULL, NULL);
+
+  gtk_tree_view_convert_widget_to_bin_window_coords (browser->view, wx, wy,
+						     &bx, &by);
+  if (gtk_tree_view_get_path_at_pos (browser->view, bx, by, &path, NULL,
+				     NULL, NULL))
+    {
+      if (!gtk_tree_selection_path_is_selected (selection, path))
+	{
+	  gtk_tree_selection_unselect_all (selection);
+	  gtk_tree_selection_select_path (selection, path);
+	}
+      gtk_tree_path_free (path);
+    }
+
+  browser_select_toggled (NULL, browser);
+
+  browser_show_popover_at (browser, wx, wy);
+}
+
+static void
+browser_select_released (GtkGestureMultiPress *gesture, gint n_press,
+			 gdouble x, gdouble y, gpointer data)
+{
+  gint bx, by;
+  GtkTreePath *path;
+  struct browser *browser = data;
+  GtkTreeSelection *selection = gtk_tree_view_get_selection (browser->view);
+
+  if (!browser_is_selecting (browser))
+    {
+      return;
+    }
+
+  gtk_tree_view_convert_widget_to_bin_window_coords (browser->view, x, y,
+						     &bx, &by);
+  if (by < 0 || !gtk_tree_view_get_path_at_pos (browser->view, bx, by, &path,
+						NULL, NULL, NULL))
+    {
+      return;
+    }
+
+  gtk_tree_selection_set_select_function (selection,
+					  browser_selection_function_true,
+					  NULL, NULL);
+  if (gtk_tree_selection_path_is_selected (selection, path))
+    {
+      gtk_tree_selection_unselect_path (selection, path);
+    }
+  else
+    {
+      gtk_tree_selection_select_path (selection, path);
+    }
+  gtk_tree_selection_set_select_function (selection,
+					  browser_selection_function_false,
+					  NULL, NULL);
+  gtk_tree_path_free (path);
+}
+
+static void
+browser_actions_clicked (GtkWidget *widget, gpointer data)
+{
+  struct browser *browser = data;
+  GtkWidget *view = GTK_WIDGET (browser->view);
+  browser_show_popover_at (browser, gtk_widget_get_allocated_width (view) / 2,
+			   gtk_widget_get_allocated_height (view) / 2);
+}
+
 static gboolean
 browser_button_press (GtkWidget *treeview, GdkEventButton *event,
 		      gpointer data)
@@ -1995,6 +2145,11 @@ browser_button_press (GtkWidget *treeview, GdkEventButton *event,
   GtkTreeSelection *selection;
   struct browser *browser = data;
   gboolean val = FALSE;
+
+  if (event->button == GDK_BUTTON_PRIMARY && browser_is_selecting (browser))
+    {
+      return FALSE;
+    }
 
   selection = gtk_tree_view_get_selection (GTK_TREE_VIEW (browser->view));
 
@@ -2044,16 +2199,12 @@ browser_button_press (GtkWidget *treeview, GdkEventButton *event,
 
       if (event->button == GDK_BUTTON_SECONDARY)
 	{
-	  GdkRectangle r;
-	  browser_set_popup_sensitivity (browser);
-	  r.width = 1;
-	  r.height = 1;
+	  gint x, y;
 	  gtk_tree_view_convert_bin_window_to_widget_coords (browser->view,
 							     event->x,
-							     event->y, &r.x,
-							     &r.y);
-	  gtk_popover_set_pointing_to (GTK_POPOVER (browser->popover), &r);
-	  gtk_popover_popup (GTK_POPOVER (browser->popover));
+							     event->y, &x,
+							     &y);
+	  browser_show_popover_at (browser, x, y);
 	}
     }
 
@@ -2068,7 +2219,8 @@ browser_button_release (GtkWidget *treeview, GdkEventButton *event,
   GtkTreeSelection *selection;
   struct browser *browser = data;
 
-  if (event->state & (GDK_SHIFT_MASK | GDK_CONTROL_MASK))
+  if (event->state & (GDK_SHIFT_MASK | GDK_CONTROL_MASK) ||
+      browser_is_selecting (browser))
     {
       return FALSE;
     }
@@ -2545,6 +2697,8 @@ browser_destroy (struct browser *browser)
       gtk_main_iteration_do (TRUE);
     }
 
+  g_clear_object (&browser->long_press_gesture);
+  g_clear_object (&browser->select_gesture);
   notifier_destroy (browser->notifier);
   g_slist_free (browser->sensitive_widgets);
   g_hash_table_destroy (browser->folder_size_cache);
@@ -2599,7 +2753,7 @@ browser_reset (struct browser *browser)
 static void
 browser_set_columns_visibility (struct browser *browser)
 {
-  gboolean sample_columns, info_column;
+  gboolean sample_columns, secondary_columns, info_column;
 
   if (browser->fs_ops)
     {
@@ -2614,20 +2768,23 @@ browser_set_columns_visibility (struct browser *browser)
       info_column = FALSE;
     }
 
+  //When there is not enough space, only the duration is shown.
+  secondary_columns = sample_columns && !few_columns_mode;
+
   gtk_tree_view_column_set_visible
-    (browser->tree_view_sample_frames_column, sample_columns);
+    (browser->tree_view_sample_frames_column, secondary_columns);
   gtk_tree_view_column_set_visible
-    (browser->tree_view_sample_rate_column, sample_columns);
+    (browser->tree_view_sample_rate_column, secondary_columns);
   gtk_tree_view_column_set_visible
     (browser->tree_view_sample_duration_column, sample_columns);
   gtk_tree_view_column_set_visible
-    (browser->tree_view_sample_channels_column, sample_columns);
+    (browser->tree_view_sample_channels_column, secondary_columns);
   gtk_tree_view_column_set_visible
-    (browser->tree_view_sample_format_column, sample_columns);
+    (browser->tree_view_sample_format_column, secondary_columns);
   gtk_tree_view_column_set_visible
-    (browser->tree_view_sample_note_column, sample_columns);
+    (browser->tree_view_sample_note_column, secondary_columns);
   gtk_tree_view_column_set_visible
-    (browser->tree_view_sample_tags_column, sample_columns);
+    (browser->tree_view_sample_tags_column, secondary_columns);
   gtk_tree_view_column_set_visible
     (browser->tree_view_info_column, info_column);
 }
@@ -2840,9 +2997,72 @@ browser_remote_reset_dnd ()
     }
 }
 
+void
+browser_set_layout (gboolean narrow, gboolean few_columns)
+{
+  if (few_columns_mode != few_columns)
+    {
+      few_columns_mode = few_columns;
+      local_browser.set_columns_visibility ();
+      remote_browser.set_columns_visibility ();
+    }
+
+  if (narrow_mode == narrow)
+    {
+      return;
+    }
+
+  narrow_mode = narrow;
+
+  gtk_widget_set_visible (local_browser.actions_box, narrow);
+  gtk_widget_set_visible (remote_browser.actions_box, narrow);
+  browser_select_toggled (NULL, &local_browser);
+  browser_select_toggled (NULL, &remote_browser);
+}
+
+static void
+browser_init_actions (struct browser *browser, GtkBuilder *builder,
+		      const gchar *actions_box, const gchar *select_button,
+		      const gchar *transfer_button,
+		      const gchar *actions_button)
+{
+  browser->actions_box =
+    GTK_WIDGET (gtk_builder_get_object (builder, actions_box));
+  browser->select_button =
+    GTK_WIDGET (gtk_builder_get_object (builder, select_button));
+  browser->transfer_button =
+    GTK_WIDGET (gtk_builder_get_object (builder, transfer_button));
+  browser->actions_button =
+    GTK_WIDGET (gtk_builder_get_object (builder, actions_button));
+}
+
 static void
 browser_init (struct browser *browser)
 {
+  g_signal_connect (browser->select_button, "toggled",
+		    G_CALLBACK (browser_select_toggled), browser);
+  g_signal_connect (browser->actions_button, "clicked",
+		    G_CALLBACK (browser_actions_clicked), browser);
+
+  //The scrolled window delays the touch events that the tree view receives.
+  browser->long_press_gesture =
+    gtk_gesture_long_press_new (browser->list_stack);
+  gtk_gesture_single_set_touch_only (GTK_GESTURE_SINGLE
+				     (browser->long_press_gesture), TRUE);
+  gtk_event_controller_set_propagation_phase (GTK_EVENT_CONTROLLER
+					      (browser->long_press_gesture),
+					      GTK_PHASE_CAPTURE);
+  g_signal_connect (browser->long_press_gesture, "pressed",
+		    G_CALLBACK (browser_long_pressed), browser);
+
+  browser->select_gesture =
+    gtk_gesture_multi_press_new (GTK_WIDGET (browser->view));
+  gtk_event_controller_set_propagation_phase (GTK_EVENT_CONTROLLER
+					      (browser->select_gesture),
+					      GTK_PHASE_CAPTURE);
+  g_signal_connect (browser->select_gesture, "released",
+		    G_CALLBACK (browser_select_released), browser);
+
   g_signal_connect (browser->popover_play_button, "clicked",
 		    G_CALLBACK (browser_play_clicked), NULL);
   g_signal_connect (browser->popover_open_button, "clicked",
@@ -3030,6 +3250,12 @@ browser_local_init (struct browser *browser, GtkBuilder *builder)
   g_signal_connect (browser->popover_transfer_button, "clicked",
 		    G_CALLBACK (elektroid_add_upload_tasks), NULL);
 
+  browser_init_actions (browser, builder, "local_actions_box",
+			"local_select_button", "local_transfer_button",
+			"local_actions_button");
+  g_signal_connect (browser->transfer_button, "clicked",
+		    G_CALLBACK (elektroid_add_upload_tasks), NULL);
+
   gtk_drag_source_set ((GtkWidget *) browser->view,
 		       GDK_BUTTON1_MASK, TARGET_ENTRIES_LOCAL_SRC,
 		       G_N_ELEMENTS (TARGET_ENTRIES_LOCAL_SRC),
@@ -3173,6 +3399,12 @@ browser_remote_init (struct browser *browser, GtkBuilder *builder)
 			  (builder, "remote_tree_view_info_column"));
 
   g_signal_connect (browser->popover_transfer_button, "clicked",
+		    G_CALLBACK (elektroid_add_download_tasks), NULL);
+
+  browser_init_actions (browser, builder, "remote_actions_box",
+			"remote_select_button", "remote_transfer_button",
+			"remote_actions_button");
+  g_signal_connect (browser->transfer_button, "clicked",
 		    G_CALLBACK (elektroid_add_download_tasks), NULL);
 
   browser_init (browser);

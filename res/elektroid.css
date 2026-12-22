@@ -113,3 +113,23 @@
         color: #ffffff;
         background-color: @remote_color;
 }
+
+.compact spinbutton entry {
+        min-width: 0;
+        padding-left: 6px;
+        padding-right: 0;
+}
+
+.compact spinbutton button {
+        min-width: 20px;
+        padding-left: 1px;
+        padding-right: 1px;
+}
+
+#local_transfer_button {
+        color: @local_color;
+}
+
+#remote_transfer_button {
+        color: @remote_color;
+}

@@ -94,6 +94,7 @@ $(elektroid_audio_sources) \
 browser.c browser.h \
 editor.c editor.h \
 guirecorder.c guirecorder.h \
+layout.c layout.h \
 maction.c maction.h \
 mactions/autosampler.c \
 mactions/backend.c \

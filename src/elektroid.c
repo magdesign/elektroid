@@ -29,6 +29,7 @@
 #include "browser.h"
 #include "connectors/system.h"
 #include "editor.h"
+#include "layout.h"
 #include "local.h"
 #include "name_window.h"
 #include "notifier.h"
@@ -99,9 +100,6 @@ static GtkWidget *about_button;
 static GtkWidget *local_name_entry;
 static GtkWidget *local_box;
 static GtkWidget *remote_box;
-static GtkWidget *local_side;
-static GtkWidget *remote_side;
-static GtkWidget *tasks_box;
 static GtkLabel *backend_status_label;
 static GtkLabel *host_audio_status_label;
 static GtkLabel *host_midi_status_label;
@@ -469,10 +467,7 @@ static void
 elektroid_show_remote (gboolean active)
 {
   elektroid_refresh_devices_int (TRUE);
-  gtk_widget_set_visible (local_name_entry, active);
-  gtk_widget_set_visible (remote_side, active);
-  gtk_widget_set_margin_end (local_side, active ? 6 : 0);
-  gtk_widget_set_visible (tasks_box, active);
+  layout_set_remote_enabled (active);
 }
 
 static void
@@ -1408,6 +1403,7 @@ elektroid_add_upload_tasks (GtkWidget *object, gpointer data)
 {
   elektroid_add_tasks_from_selection (TASK_TYPE_UPLOAD, &local_browser,
 				      &remote_browser);
+  layout_show_page (LAYOUT_PAGE_TASKS);
 }
 
 void
@@ -1415,6 +1411,7 @@ elektroid_add_download_tasks (GtkWidget *object, gpointer data)
 {
   elektroid_add_tasks_from_selection (TASK_TYPE_DOWNLOAD, &remote_browser,
 				      &local_browser);
+  layout_show_page (LAYOUT_PAGE_TASKS);
 }
 
 static void
@@ -1703,6 +1700,7 @@ elektroid_exit ()
   tasks_cancel_all (NULL, NULL);	//No other task must be run.
   tasks_stop_thread ();
 
+  layout_destroy ();
   progress_window_destroy ();
   microbrute_destroy ();
   autosampler_destroy ();
@@ -1872,9 +1870,6 @@ elektroid_startup (GApplication *gapp, gpointer *user_data)
     GTK_WIDGET (gtk_builder_get_object (builder, "local_name_entry"));
   local_box = GTK_WIDGET (gtk_builder_get_object (builder, "local_box"));
   remote_box = GTK_WIDGET (gtk_builder_get_object (builder, "remote_box"));
-  local_side = GTK_WIDGET (gtk_builder_get_object (builder, "local_side"));
-  remote_side = GTK_WIDGET (gtk_builder_get_object (builder, "remote_side"));
-  tasks_box = GTK_WIDGET (gtk_builder_get_object (builder, "tasks_box"));
   backend_status_label =
     GTK_LABEL (gtk_builder_get_object (builder, "backend_status_label"));
   host_audio_status_label =
@@ -1914,6 +1909,7 @@ elektroid_startup (GApplication *gapp, gpointer *user_data)
   fs_combo = GTK_WIDGET (gtk_builder_get_object (builder, "fs_combo"));
   g_signal_connect (fs_combo, "changed", G_CALLBACK (elektroid_set_fs), NULL);
 
+  layout_init (builder);
   browser_init_all (builder);
   name_window_init (builder);
   preferences_window_init (builder);
