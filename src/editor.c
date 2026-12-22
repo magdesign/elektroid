@@ -1197,12 +1197,6 @@ editor_load_sample_runner (gpointer data)
 {
   struct sample_load_opts sample_info_opts;
 
-  ready = FALSE;
-  zoom = 1;
-  audio.sel_start = -1;
-  audio.sel_end = -1;
-  editor_set_scrollbar (0, 0);
-
   sample_load_opts_init (&sample_info_opts, 0, audio.rate,
 			 sample_get_internal_format (), TRUE);
 
@@ -1314,6 +1308,11 @@ editor_start_load_thread (gchar *sample_path)
   debug_print (1, "Creating load thread...");
   audio.path = sample_path;
   editor_set_dirty (FALSE);
+  ready = FALSE;
+  zoom = 1;
+  audio.sel_start = -1;
+  audio.sel_end = -1;
+  editor_set_scrollbar (0, 0);
   thread = g_thread_new ("load_sample", editor_load_sample_runner, NULL);
 }
 
