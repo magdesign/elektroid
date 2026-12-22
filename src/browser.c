@@ -153,7 +153,7 @@ browser_set_item (GtkTreeModel *model, GtkTreeIter *iter, struct item *item)
 		      BROWSER_LIST_STORE_NAME_FIELD, &name,
 		      BROWSER_LIST_STORE_SIZE_FIELD, &item->size,
 		      BROWSER_LIST_STORE_ID_FIELD, &item->id, -1);
-  item_set_name (item, name);
+  item_set_name (item, "%s", name);
   g_free (name);
 }
 
