@@ -94,6 +94,22 @@ make
 sudo make install
 ```
 
+### Fedora installation
+
+These are all the steps needed to install Elektroid from the sources in Fedora Workstation and the other editions that use `dnf`.
+
+```
+sudo dnf install git autoconf libtool alsa-lib-devel zlib-devel libzip-devel gtk3-devel libsndfile-devel gettext-devel libsamplerate-devel pulseaudio-libs-devel json-glib-devel rubberband-devel
+git clone https://github.com/dagargo/elektroid.git
+cd elektroid
+autoreconf --install
+./configure
+make
+sudo make install
+```
+
+To uninstall it, run `sudo make uninstall` from the same directory.
+
 ### macOS installation
 
 After running `make`, you can create a macOS app bundle with this. `librsvg` is required.

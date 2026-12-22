@@ -7,6 +7,14 @@ Elektroid is a sample and MIDI device manager. It includes the `elektroid` GUI a
 
 ![Main Window](docs/images/screenshot.png "Main Window")
 
+The layout depends on the size of the window. In small screens, the sample editor and the tasks share the same space.
+
+![Small screen](docs/images/screenshot-small.png "Small screen")
+
+In a phone, only a panel is visible at a time. A long press shows the menu of an item.
+
+![Phone](docs/images/screenshot-phone.png "Phone")
+
 Elektroid started as a FLOSS Elektron Transfer alternative and it has ended up supporting other devices from different vendors in the same fashion.
 
 These are the supported devices:
@@ -142,6 +150,22 @@ autoreconf --install
 make
 sudo make install
 ```
+
+### Fedora installation
+
+These are all the steps needed to install Elektroid from the sources in Fedora Workstation and the other editions that use `dnf`.
+
+```
+sudo dnf install git autoconf libtool alsa-lib-devel zlib-devel libzip-devel gtk3-devel libsndfile-devel gettext-devel libsamplerate-devel pulseaudio-libs-devel json-glib-devel rubberband-devel
+git clone https://github.com/dagargo/elektroid.git
+cd elektroid
+autoreconf --install
+./configure
+make
+sudo make install
+```
+
+To uninstall it, run `sudo make uninstall` from the same directory.
 
 ### macOS installation
 

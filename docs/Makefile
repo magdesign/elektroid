@@ -10,7 +10,7 @@ $(README): index.md license.md installation.md packaging.md cli.md api.md contri
 	echo >> $(README)
 	echo '[//]: # (Do not modify this file manually.)' >> $(README)
 	echo '[//]: # (This file is generated from the docs directory by executing `make clean; make`.)' >> $(README)
-	tail -n +4 index.md | sed "s^images/screenshot.png^docs/images/screenshot.png^" >> $(README)
+	tail -n +4 index.md | sed "s^(images/^(docs/images/^" >> $(README)
 	tail -n +7 license.md >> $(README)
 	tail -n +7 installation.md >> $(README)
 	tail -n +7 packaging.md >> $(README)

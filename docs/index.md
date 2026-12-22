@@ -6,6 +6,14 @@ Elektroid is a sample and MIDI device manager. It includes the `elektroid` GUI a
 
 ![Main Window](images/screenshot.png "Main Window")
 
+The layout depends on the size of the window. In small screens, the sample editor and the tasks share the same space.
+
+![Small screen](images/screenshot-small.png "Small screen")
+
+In a phone, only a panel is visible at a time. A long press shows the menu of an item.
+
+![Phone](images/screenshot-phone.png "Phone")
+
 Elektroid started as a FLOSS Elektron Transfer alternative and it has ended up supporting other devices from different vendors in the same fashion.
 
 These are the supported devices:
