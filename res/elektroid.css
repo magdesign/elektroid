@@ -133,3 +133,128 @@
 #remote_transfer_button {
         color: @remote_color;
 }
+
+/* A low title bar: a third of the height of the theme's */
+headerbar {
+        min-height: 0;
+        padding: 0 3px;
+}
+
+/* GTK sizes the bar with a hidden title label that has no parent */
+label.title,
+headerbar .title {
+        font-size: 7pt;
+        margin: 0;
+        padding: 0;
+}
+
+headerbar button,
+headerbar button.titlebutton {
+        min-height: 12px;
+        min-width: 14px;
+        margin: -1px 0;
+        padding: 0 2px;
+        border-width: 0;
+}
+
+headerbar separator.titlebutton {
+        min-height: 0;
+        margin-top: 2px;
+        margin-bottom: 2px;
+}
+
+headerbar button image {
+        -gtk-icon-transform: scale(0.7);
+}
+
+/* Low rows for the playback controls and the sample details when the window is small */
+.compact #editor_tools_box {
+        margin-top: -3px;
+        margin-bottom: -3px;
+}
+
+.compact #sample_info_box {
+        margin-top: -3px;
+}
+
+.compact #editor_tools_box label,
+.compact #sample_info_box label {
+        font-size: 7pt;
+}
+
+.compact #editor_tools_box button,
+.compact #editor_tools_box spinbutton,
+.compact #editor_tools_box spinbutton entry,
+.compact #editor_tools_box spinbutton button,
+.compact #sample_info_box button,
+.compact #sample_info_box spinbutton,
+.compact #sample_info_box spinbutton entry,
+.compact #sample_info_box spinbutton button {
+        min-height: 18px;
+        padding-top: 0;
+        padding-bottom: 0;
+}
+
+.compact #editor_tools_box button,
+.compact #sample_info_box button {
+        padding-left: 6px;
+        padding-right: 6px;
+}
+
+.compact #editor_tools_box switch {
+        min-height: 0;
+}
+
+.compact #editor_tools_box switch slider {
+        min-height: 14px;
+        min-width: 14px;
+}
+
+/* The panel switch is low too, but not when it is the main navigation */
+.compact:not(.narrow) #nav_box button {
+        min-height: 18px;
+        padding-top: 0;
+        padding-bottom: 0;
+        font-size: 7pt;
+}
+
+.compact #status_box {
+        margin-bottom: -3px;
+}
+
+.compact #status_box label {
+        font-size: 7pt;
+}
+
+/* Low path bars and device row, with the font of the theme. The narrow mode
+   keeps the size for fingers */
+.compact:not(.narrow) #local_path_box,
+.compact:not(.narrow) #remote_path_box {
+        margin-top: -3px;
+        margin-bottom: -3px;
+}
+
+.compact:not(.narrow) #local_name_entry,
+.compact:not(.narrow) #local_path_box entry,
+.compact:not(.narrow) #local_path_box button,
+.compact:not(.narrow) #remote_path_box entry,
+.compact:not(.narrow) #remote_path_box button,
+.compact:not(.narrow) #devices_box button {
+        min-height: 22px;
+        padding-top: 0;
+        padding-bottom: 0;
+}
+
+.compact:not(.narrow) #local_path_box button,
+.compact:not(.narrow) #remote_path_box button,
+.compact:not(.narrow) #devices_box button {
+        padding-left: 8px;
+        padding-right: 8px;
+}
+
+/* Low list headers */
+.compact:not(.narrow) treeview.view header button {
+        min-height: 0;
+        padding-top: 1px;
+        padding-bottom: 1px;
+}

@@ -1970,6 +1970,7 @@ along with Elektroid.  If not, see <http://www.gnu.org/licenses/>.
                             <child>
                               <object class="GtkBox">
                                 <property name="visible">True</property>
+                                <property name="name">local_path_box</property>
                                 <property name="can-focus">False</property>
                                 <property name="hexpand">True</property>
                                 <property name="spacing">6</property>
@@ -2388,6 +2389,7 @@ along with Elektroid.  If not, see <http://www.gnu.org/licenses/>.
                         <child>
                           <object class="GtkBox">
                             <property name="visible">True</property>
+                            <property name="name">devices_box</property>
                             <property name="can-focus">False</property>
                             <property name="spacing">6</property>
                             <child>
@@ -2491,6 +2493,7 @@ along with Elektroid.  If not, see <http://www.gnu.org/licenses/>.
                             <child>
                               <object class="GtkBox">
                                 <property name="visible">True</property>
+                                <property name="name">remote_path_box</property>
                                 <property name="can-focus">False</property>
                                 <property name="hexpand">True</property>
                                 <property name="spacing">6</property>
@@ -2946,6 +2949,7 @@ along with Elektroid.  If not, see <http://www.gnu.org/licenses/>.
                     <child>
                       <object class="GtkBox" id="editor_tools_box">
                         <property name="visible">True</property>
+                        <property name="name">editor_tools_box</property>
                         <property name="can-focus">False</property>
                         <property name="spacing">6</property>
                         <child>
@@ -3294,6 +3298,7 @@ on remote</property>
                         <child>
                           <object class="GtkBox" id="sample_info_box">
                             <property name="visible">True</property>
+                            <property name="name">sample_info_box</property>
                             <property name="can-focus">False</property>
                             <property name="vexpand">False</property>
                             <property name="spacing">6</property>
@@ -3793,6 +3798,7 @@ on remote</property>
         <child>
           <object class="GtkBox" id="nav_box">
             <property name="visible">False</property>
+            <property name="name">nav_box</property>
             <property name="can-focus">False</property>
             <property name="margin-start">6</property>
             <property name="margin-end">6</property>
@@ -3866,6 +3872,7 @@ on remote</property>
         <child>
           <object class="GtkBox">
             <property name="visible">True</property>
+            <property name="name">status_box</property>
             <property name="can-focus">False</property>
             <property name="margin-start">6</property>
             <property name="margin-end">6</property>

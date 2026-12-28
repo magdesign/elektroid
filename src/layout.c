@@ -253,6 +253,16 @@ layout_update ()
       gtk_style_context_remove_class (context, "compact");
     }
 
+  //The buttons of the narrow mode are used with a finger and keep their size.
+  if (narrow)
+    {
+      gtk_style_context_add_class (context, "narrow");
+    }
+  else
+    {
+      gtk_style_context_remove_class (context, "narrow");
+    }
+
   //If there is not much space, it is better used by the browsers.
   if (!narrow)
     {

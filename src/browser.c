@@ -3036,9 +3036,43 @@ browser_init_actions (struct browser *browser, GtkBuilder *builder,
     GTK_WIDGET (gtk_builder_get_object (builder, actions_button));
 }
 
+//A sortable column that is not the sorted one keeps an empty arrow in its
+//header. Some icon themes make it 48 px high, which makes the header as high.
+
+static void
+browser_limit_header_arrow (GtkWidget *widget, gpointer data)
+{
+  if (GTK_IS_IMAGE (widget))
+    {
+      gtk_image_set_pixel_size (GTK_IMAGE (widget), 16);
+    }
+  else if (GTK_IS_CONTAINER (widget))
+    {
+      gtk_container_forall (GTK_CONTAINER (widget),
+			    browser_limit_header_arrow, NULL);
+    }
+}
+
+static void
+browser_limit_header_arrows (struct browser *browser)
+{
+  GList *columns = gtk_tree_view_get_columns (browser->view);
+  for (GList *c = columns; c; c = c->next)
+    {
+      GtkWidget *button = gtk_tree_view_column_get_button (c->data);
+      if (button)
+	{
+	  browser_limit_header_arrow (button, NULL);
+	}
+    }
+  g_list_free (columns);
+}
+
 static void
 browser_init (struct browser *browser)
 {
+  browser_limit_header_arrows (browser);
+
   g_signal_connect (browser->select_button, "toggled",
 		    G_CALLBACK (browser_select_toggled), browser);
   g_signal_connect (browser->actions_button, "clicked",
